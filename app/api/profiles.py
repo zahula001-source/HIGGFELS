@@ -34,6 +34,7 @@ from app.services.microsoft_recovery import (
     click_human_like,
 )
 from app.services.higgsfield_login import (
+    has_seedance_free_seconds_offer,
     video_login_state,
     wait_video_login_state,
     read_free_gens,
@@ -1133,32 +1134,33 @@ async def import_lite_session_endpoint(file: UploadFile = File(...)):
     }
 
 
-def check_free_gen_full_flow(page, profile_id: str, timeout_ms: int = 15000, fast_first_step_ms: int = 4000) -> bool:
+SEEDANCE_FREE_SECONDS_TAG = "seedance 2.5-60s"
+
+
+def check_free_gen_full_flow(page, profile_id: str, timeout_ms: int = 15000, fast_first_step_ms: int = 4000) -> Optional[str]:
     """Quy trình kiểm tra Free Gen chuẩn theo yêu cầu:
     1. Check ở https://higgsfield.ai/ai/video?model=genjutsu (Lần 1 nhanh 4s)
        - Không thấy thì load lại trang phát nữa (reload) và check lại (Lần 2 thời gian đầy đủ)
-    2. Không được thì check ở https://higgsfield.ai/ai/video?model=genjutsu-lite (Lần 1 nhanh 4s)
+    2. Kiểm tra hộp quà. Nếu có ưu đãi Seedance 60 giây thì lưu tag và kết thúc.
+    3. Nếu không có ưu đãi thì kiểm tra Genjutsu Lite.
        - Không thấy thì load lại trang phát nữa (reload) và check lại (Lần 2 thời gian đầy đủ)
-    3. Không thấy thì gắn tag là: không free
+    4. Lưu tag của Genjutsu thường, Lite hoặc không free theo kết quả.
     """
     HIGGSFIELD_VIP_URL = "https://higgsfield.ai/ai/video?model=genjutsu"
     HIGGSFIELD_LITE_URL = "https://higgsfield.ai/ai/video?model=genjutsu-lite"
 
     live_profile = manager.get_profile(profile_id)
     if not live_profile:
-        return False
+        return None
 
-    def _save_tag(val: str):
+    def _save_tag(val: str) -> Optional[str]:
         if hasattr(manager, "update_notes"):
-            manager.update_notes(profile_id, val)
-        ref = manager.get_profile(profile_id)
-        if ref:
-            ref.notes = val
-        live_profile.notes = val
-        try:
+            if not manager.update_notes(profile_id, val):
+                return None
+        else:
+            live_profile.notes = val
             manager._save()
-        except Exception:
-            pass
+        return val
 
     def _eval_free_info(info, is_lite=False):
         if not info:
@@ -1186,6 +1188,7 @@ def check_free_gen_full_flow(page, profile_id: str, timeout_ms: int = 15000, fas
     except Exception:
         pass
 
+    vip_tag = None
     # ──── BƯỚC 1: Check ở genjutsu (Lần 1 - Chờ nhanh 4s) ────
     try:
         print(f"[{profile_id}] Kiểm tra Free Gens trên genjutsu (Lần 1)...")
@@ -1197,49 +1200,42 @@ def check_free_gen_full_flow(page, profile_id: str, timeout_ms: int = 15000, fas
                 print(f"Lỗi điều hướng genjutsu: {e}")
 
         free_info = read_free_gens(page, timeout_ms=fast_first_step_ms)
-        tag = _eval_free_info(free_info, is_lite=False)
-        if tag:
-            _save_tag(tag)
-            print(f"Kiểm tra Free Gens thành công (genjutsu): {tag}")
-            return True
+        vip_tag = _eval_free_info(free_info, is_lite=False)
     except Exception as e:
         print(f"[{profile_id}] Lỗi tạm thời kiểm tra genjutsu (Lần 1): {e}")
 
-    # Không thấy -> Reload lại trang phát nữa! (Lần 2)
-    try:
-        print(f"[{profile_id}] Chưa thấy Use free gens trên genjutsu -> Reload lại trang để kiểm tra lần 2...")
+    if not vip_tag:
         try:
+            print(f"[{profile_id}] Chưa thấy Use free gens trên genjutsu -> Reload lại trang để kiểm tra lần 2...")
             page.reload(wait_until="domcontentloaded", timeout=30000)
             page.wait_for_timeout(1500)
+            free_info = read_free_gens(page, timeout_ms=timeout_ms)
+            vip_tag = _eval_free_info(free_info, is_lite=False)
         except Exception as e:
-            print(f"Lỗi reload genjutsu: {e}")
+            print(f"[{profile_id}] Lỗi tạm thời kiểm tra genjutsu (Lần 2): {e}")
 
-        free_info = read_free_gens(page, timeout_ms=timeout_ms)
-        tag = _eval_free_info(free_info, is_lite=False)
-        if tag:
-            _save_tag(tag)
-            print(f"Kiểm tra Free Gens thành công sau khi reload (genjutsu): {tag}")
-            return True
+    try:
+        has_offer = has_seedance_free_seconds_offer(page)
     except Exception as e:
-        print(f"[{profile_id}] Lỗi tạm thời kiểm tra genjutsu (Lần 2): {e}")
+        print(f"[{profile_id}] Lỗi kiểm tra hộp quà: {e}")
+        has_offer = False
+    if has_offer:
+        print(f"[{profile_id}] Hộp quà có ưu đãi Seedance 2.5 Free Seconds.")
+        return _save_tag(SEEDANCE_FREE_SECONDS_TAG)
 
     # ──── BƯỚC 2: Check ở genjutsu-lite (Lần 1 - Chờ nhanh 4s) ────
     try:
-        print(f"[{profile_id}] Genjutsu không thấy Use free gens; chuyển sang kiểm tra genjutsu-lite (Lần 1)...")
-        try:
-            navigate_higgsfield(page, HIGGSFIELD_LITE_URL)
-            page.wait_for_timeout(1000)
-        except Exception as e:
-            print(f"Lỗi điều hướng genjutsu-lite: {e}")
-
+        print(f"[{profile_id}] Chuyển sang kiểm tra genjutsu-lite (Lần 1)...")
+        navigate_higgsfield(page, HIGGSFIELD_LITE_URL)
+        page.wait_for_timeout(1000)
         free_info_lite = read_free_gens(page, timeout_ms=fast_first_step_ms)
         tag_lite = _eval_free_info(free_info_lite, is_lite=True)
-        if tag_lite:
-            _save_tag(tag_lite)
-            print(f"Kiểm tra Free Gens thành công (genjutsu-lite): {tag_lite}")
-            return True
     except Exception as e:
         print(f"[{profile_id}] Lỗi tạm thời kiểm tra genjutsu-lite (Lần 1): {e}")
+        tag_lite = None
+
+    if vip_tag or tag_lite:
+        return _save_tag(vip_tag or tag_lite)
 
     # Không thấy -> Reload lại trang phát nữa! (Lần 2)
     try:
@@ -1253,16 +1249,14 @@ def check_free_gen_full_flow(page, profile_id: str, timeout_ms: int = 15000, fas
         free_info_lite = read_free_gens(page, timeout_ms=timeout_ms)
         tag_lite = _eval_free_info(free_info_lite, is_lite=True)
         if tag_lite:
-            _save_tag(tag_lite)
             print(f"Kiểm tra Free Gens thành công sau khi reload (genjutsu-lite): {tag_lite}")
-            return True
+            return _save_tag(tag_lite)
     except Exception as e:
         print(f"[{profile_id}] Lỗi tạm thời kiểm tra genjutsu-lite (Lần 2): {e}")
 
     # ──── BƯỚC 3: Cả 2 trang đều không thấy -> Gắn tag là 'không free' ────
     print(f"[{profile_id}] Cả 2 trang genjutsu và genjutsu-lite đều không thấy Use free gens; đã gắn nhãn không free")
-    _save_tag("không free")
-    return True
+    return _save_tag("không free")
 
 
 @router.post("/api/profiles/{profile_id}/auto-signup")
@@ -1321,7 +1315,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
 
     def run_auto_signup():
         nonlocal keep_open
-        check_completed = False
+        free_gen_tag = None
         login_state = None
         import random, time
         # --- Tối ưu: Stagger startup (giãn cách thời gian mở) để các luồng không tranh chấp tài nguyên và không spam API cùng 1 miligiây ---
@@ -3189,9 +3183,8 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
 
                 restore_watchdog_note()
 
-                # Kiểm tra Free Gen theo quy trình chuẩn 4 bước (genjutsu -> reload -> genjutsu-lite -> reload -> không free)
                 if signup_options["manual_open"]:
-                    check_completed = check_free_gen_full_flow(page, profile_id, timeout_ms=10000, fast_first_step_ms=10000)
+                    free_gen_tag = check_free_gen_full_flow(page, profile_id, timeout_ms=10000, fast_first_step_ms=10000)
                     return
 
                 # Login status comes only from the rendered video navigation.
@@ -3204,9 +3197,8 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         login_state = wait_video_login_state(page)
                     if login_state is True:
                         print("Đã đăng nhập: trang video không còn nút Login/Sign up.")
-                        check_completed = check_free_gen_full_flow(page, profile_id, timeout_ms=15000, fast_first_step_ms=4000)
-                        live_profile = manager.get_profile(profile_id)
-                        if live_profile and live_profile.notes == "không free":
+                        free_gen_tag = check_free_gen_full_flow(page, profile_id, timeout_ms=15000, fast_first_step_ms=4000)
+                        if free_gen_tag == "không free":
                             keep_open = False
                             with _signup_lock:
                                 signup_options["keep_open"] = False
@@ -3218,7 +3210,9 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
         except Exception as e:
             print(f"Auto signup FATAL err: {e}")
         finally:
-            if signup_options.get("manual_open"):
+            if free_gen_tag == SEEDANCE_FREE_SECONDS_TAG:
+                keep_open = False
+            elif signup_options.get("manual_open"):
                 keep_open = True
             else:
                 # Luồng tự động: luôn đóng Chrome khi gặp lỗi, timeout hoặc check xong
@@ -3226,14 +3220,14 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                     keep_open = signup_options.get("keep_open", False)
 
             try:
-                if not keep_open or (not check_completed and not signup_options.get("manual_open")):
+                if not keep_open or (free_gen_tag is None and not signup_options.get("manual_open")):
                     p.stop()
             except: pass
             try:
                 if not keep_open:
                     close_result = close_profile(profile.id)
                     if close_result.get("status") == "closed":
-                        if check_completed or login_state is True:
+                        if free_gen_tag is not None or login_state is True:
                             print(f"Đã đóng Chrome cho profile {profile.name} sau khi hoàn tất cập nhật.")
                         else:
                             print(f"Đã đóng Chrome cho profile {profile.name} sau khi dừng luồng tự động.")

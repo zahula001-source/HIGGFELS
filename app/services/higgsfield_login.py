@@ -1,6 +1,32 @@
 VIDEO_URL = "https://higgsfield.ai/ai/video?model=genjutsu"
 
 
+def has_seedance_free_seconds_offer(page, timeout_ms=4000):
+    """Open Special offers on Genjutsu and read the available 60-second offer."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+    url = urlsplit(page.url)
+    if (
+        url.hostname != "higgsfield.ai" or url.path != "/ai/video"
+        or parse_qs(url.query).get("model") != ["genjutsu"]
+    ):
+        return False
+
+    gift = page.locator('button[aria-haspopup="dialog"][aria-label^="Special offers" i]:visible').first
+    offer = page.locator('li[data-status="available"]:visible').filter(
+        has=page.get_by_text("Seedance 2.5 Free Seconds", exact=True),
+    ).filter(has=page.get_by_text("60 free generation seconds", exact=True)).first
+    try:
+        if gift.get_attribute("aria-expanded", timeout=timeout_ms) != "true":
+            gift.click(timeout=timeout_ms)
+        offer.wait_for(state="visible", timeout=timeout_ms)
+        return True
+    except PlaywrightTimeoutError:
+        return False
+
+
 def video_login_state(page):
     """Return None until video navigation has rendered, then inspect auth buttons."""
     from urllib.parse import urlsplit, parse_qs

@@ -105,6 +105,7 @@ class FreeGenTagPersistenceTests(unittest.TestCase):
                 mock_page.url = "https://higgsfield.ai/ai/video?model=genjutsu"
                 
                 with patch.object(profiles_api, "read_free_gens", return_value={"count": 1, "disabled": False}), \
+                     patch.object(profiles_api, "has_seedance_free_seconds_offer", return_value=False), \
                      patch.object(profiles_api, "read_quality", return_value="720p"):
                     
                     res = profiles_api.check_free_gen_full_flow(mock_page, "test-p1")
@@ -138,6 +139,7 @@ class FreeGenTagPersistenceTests(unittest.TestCase):
                 with patch.object(profiles_api, "read_free_gens", side_effect=[
                     None, None, None, {"count": 2, "disabled": False}
                 ]) as mock_read, \
+                     patch.object(profiles_api, "has_seedance_free_seconds_offer", return_value=False), \
                      patch.object(profiles_api, "read_quality", return_value="720p"), \
                      patch.object(profiles_api, "navigate_higgsfield"):
                     

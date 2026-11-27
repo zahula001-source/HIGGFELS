@@ -281,6 +281,7 @@ body{background:#0b0e14;color:#e5e7eb;min-height:100vh;}
       <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="free720" onclick="setProfileTag('free720')">🟢 Free gen 720p</button>
       <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="free480" onclick="setProfileTag('free480')">🔵 Free gen 480p</button>
       <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="notfree" onclick="setProfileTag('notfree')">🟠 Không free</button>
+      <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="seedance60" onclick="setProfileTag('seedance60')">🟣 Seedance 2.5-60s</button>
       <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="other" onclick="setProfileTag('other')">⚪ Khác</button>
     </div>
 
@@ -957,7 +958,9 @@ function profileMatchesTag(p, tag) {
   if (tag === 'free720') return isFree && /720\s*p?/.test(n);
   if (tag === 'free480') return isFree && /480\s*p?/.test(n);
   if (tag === 'notfree') return n.includes('không free') || n.includes('khong free');
-  if (tag === 'other') return !(n.includes('đang tạo video') || n.includes('dang tao video') || n.includes('đã ra video') || n.includes('da ra video') || (isFree && (/720\s*p?/.test(n) || /480\s*p?/.test(n))) || n.includes('không free') || n.includes('khong free'));
+  const seedance60 = /^seedan(?:ce)?\s*2\.5\s*-\s*60s$/.test(n);
+  if (tag === 'seedance60') return seedance60;
+  if (tag === 'other') return !(seedance60 || n.includes('đang tạo video') || n.includes('dang tao video') || n.includes('đã ra video') || n.includes('da ra video') || (isFree && (/720\s*p?/.test(n) || /480\s*p?/.test(n))) || n.includes('không free') || n.includes('khong free'));
   return true;
 }
 function getVideoGenerationStartTime(p) {
@@ -6076,6 +6079,7 @@ async function saveProfileTag(profileId, newTag) {
       <button class="btn btn-sm" style="background:#059669;color:#fff;font-weight:bold;" onclick="selectTagFromModal('free gen 720p')">🟢 free gen 720p</button>
       <button class="btn btn-sm" style="background:#0284c7;color:#fff;font-weight:bold;" onclick="selectTagFromModal('free gen 1 480p')">🔵 free gen 1 480p</button>
       <button class="btn btn-sm" style="background:#0284c7;color:#fff;font-weight:bold;" onclick="selectTagFromModal('free gen 480p')">🔵 free gen 480p</button>
+      <button class="btn btn-sm" style="background:#8b5cf6;color:#fff;font-weight:bold;" onclick="selectTagFromModal('seedance 2.5-60s')">🟣 Seedance 2.5-60s</button>
       <button class="btn btn-sm" style="background:#f59e0b;color:#fff;font-weight:bold;" onclick="selectTagFromModal('không free')">🟠 không free</button>
       <button class="btn btn-sm" style="background:linear-gradient(135deg,#7c3aed,#2563eb);color:#fff;font-weight:bold;" onclick="selectTagFromModal('đã ra video')">✅ đã ra video</button>
       <button class="btn btn-sm" style="background:linear-gradient(135deg,#f59e0b,#ea580c);color:#fff;font-weight:bold;" onclick="selectTagFromModal('đang tạo video')">⏳ đang tạo video</button>

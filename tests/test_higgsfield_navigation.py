@@ -2,8 +2,10 @@
 import unittest
 from unittest.mock import Mock
 
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
 from app.services.browser_navigation import install_higgsfield_pricing_guard, navigate_higgsfield
+
+from app.services.higgsfield_login import has_seedance_free_seconds_offer
 
 
 URL = 'https://higgsfield.ai/ai/video?model=genjutsu'
@@ -65,6 +67,39 @@ class NavigationTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.navigate()
         self.page.goto.assert_called_once()
+
+
+class SeedanceOfferTests(unittest.TestCase):
+    def test_reads_available_60_second_card_after_opening_gift(self):
+        html = """
+            <button aria-haspopup="dialog" aria-label="Special offers, new offers available"
+                    aria-expanded="false">Gift</button>
+            <div role="dialog" hidden>
+                <ul><li data-status="available">
+                    <p>Seedance 2.5 <span>Free Seconds</span></p>
+                    <p>60 free generation seconds</p>
+                    <button id="try" onclick="this.dataset.clicked = 'true'">Try</button>
+                </li></ul>
+            </div>
+            <script>
+                document.querySelector('button').addEventListener('click', ({currentTarget}) => {
+                    currentTarget.setAttribute('aria-expanded', 'true');
+                    setTimeout(() => document.querySelector('[role="dialog"]').hidden = false, 100);
+                });
+            </script>
+        """
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.route("**/*", lambda route: route.fulfill(content_type="text/html", body=html))
+                page.goto(URL)
+                self.assertTrue(has_seedance_free_seconds_offer(page))
+                self.assertIsNone(page.locator("#try").get_attribute("data-clicked"))
+                page.locator("li").evaluate("(el) => el.dataset.status = 'expired'")
+                self.assertFalse(has_seedance_free_seconds_offer(page, timeout_ms=350))
+            finally:
+                browser.close()
 
 
 class PricingNavigationGuardTests(unittest.TestCase):
