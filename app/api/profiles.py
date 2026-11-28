@@ -19,21 +19,31 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from app.core.state import pw_lock, video_tasks, video_tasks_chat, check_video_task_ids, MAX_RETRIES
 from app.core.config import BASE_DIR, STATIC_DIR, DATA_DIR, PROFILES_FILE
-from app.models import ProfileCreate, LaunchRequest
+from app.models import ProfileCreate, ProfileProxyUpdate, LaunchRequest
 from app.manager import manager
-from app.browser import launch_profile_with_fallback, close_profile, is_running, list_running, ensure_profile_network_mode
-from app.browser_settings import browser_launch_options, VERSION as CLOAK_VERSION
+from app.downloads import connect_profile_browser
+from app.browser import launch_profile_with_fallback, close_profile, is_running, list_running, ensure_profile_network_mode, running_lock, running_browsers
+from app.browser_settings import PROFILE_PROXY_REQUIRED, browser_launch_options, VERSION as CLOAK_VERSION
 from app.services.microsoft_recovery import (
     MailboxAccessDenied,
+    MICROSOFT_PASSWORD_LOCKOUT_MESSAGE,
+    MICROSOFT_PASSWORD_LOCKOUT_NOTE,
     click_use_password,
+    click_other_ways_to_sign_in,
+    click_recovery_email_tile,
+    type_like_human,
     fetch_roundcube_messages,
+    has_microsoft_password_lockout,
     read_code_in_smail_tab,
     read_code_in_fviainboxes_tab,
     parse_microsoft_account,
     fill_and_submit_otp,
     click_human_like,
+    has_security_info_confirmation,
+    click_microsoft_looks_good,
 )
 from app.services.higgsfield_login import (
+    VIDEO_GET_STARTED,
     has_seedance_free_seconds_offer,
     video_login_state,
     wait_video_login_state,
@@ -415,6 +425,12 @@ def create_profile(data: ProfileCreate):
     )
     return profile.model_dump()
 
+@router.put("/api/profiles/{profile_id}/proxy")
+def update_profile_proxy(profile_id: str, data: ProfileProxyUpdate):
+    if not manager.update_proxy(profile_id, data.proxy):
+        raise HTTPException(404, "Profile not found")
+    return {"ok": True}
+
 @router.delete("/api/profiles/{profile_id}")
 def delete_profile(profile_id: str):
     if is_running(profile_id):
@@ -456,7 +472,9 @@ def launch_profile_endpoint(profile_id: str, req: LaunchRequest = None):
     profile = manager.get_profile(profile_id)
     if not profile:
         raise HTTPException(404, "Profile not found")
+
         
+    manual_open = _is_manual_launch(req)
     for task in video_tasks.values():
         if task.get("status") in ["running", "pending"]:
             if task.get("params", {}).get("profile_id") == profile_id:
@@ -485,31 +503,32 @@ def launch_profile_endpoint(profile_id: str, req: LaunchRequest = None):
             profile.extensions = profile.extensions.replace(bad_p, "")
         profile.extensions = profile.extensions.strip(";").replace(";;", ";")
 
-    manual_open = _is_manual_launch(req)
     if manual_open:
         req.manual_open = True
         req.keep_open_after_check = True
+        if not req.auto_login:
+            req.headless = False
+            with _signup_lock:
+                if profile_id in _running_signups:
+                    raise HTTPException(409, "Profile đang đăng nhập. Hãy đợi tác vụ kết thúc rồi mở lại.")
     result = launch_profile_with_fallback(profile, req)
     
     if result["status"] in ["launched", "already_running"]:
         if manual_open:
             with _signup_lock:
                 _manual_open_sessions[profile_id] = result["pid"]
-            print(f"Mo Chrome thu cong [{profile_id}]: chi check nhanh, giu mo den khi ban tu dong.")
-        try:
-            # Auto login immediately when opening chrome
-            # UI quyết định giữ hay đóng Chrome qua keep_open_after_check.
-            keep_open_after = getattr(req, "keep_open_after_check", True) if req else True
-            auto_signup_endpoint(
-                profile_id, keep_open=keep_open_after,
-                generate_ip=req.generate_ip if req else False,
-                generate_hma=getattr(req, "generate_hma", False) if req else False,
-                hma_region=getattr(req, "hma_region", "europe") if req else "europe",
-                engine=req.engine if req else "chrome",
-                manual_open=manual_open,
-            )
-        except Exception as e:
-            print(f"Failed to trigger auto login: {e}")
+        if not manual_open or req.auto_login:
+            try:
+                auto_signup_endpoint(
+                    profile_id, keep_open=getattr(req, "keep_open_after_check", True),
+                    generate_ip=getattr(req, "generate_ip", False),
+                    generate_hma=getattr(req, "generate_hma", False),
+                    hma_region=getattr(req, "hma_region", "europe"),
+                    engine=getattr(req, "engine", "chrome"),
+                    manual_open=manual_open,
+                )
+            except Exception as e:
+                print(f"Failed to trigger auto login: {e}")
 
     if result["status"] == "launched":
         manager.update_last_used(profile_id)
@@ -566,6 +585,9 @@ def random_fingerprint(profile_id: str):
         raise HTTPException(404, "Profile not found")
     
     was_running = is_running(profile_id)
+    with running_lock:
+        current_runner = running_browsers.get(profile_id)
+        previous_request = getattr(current_runner, "launch_request", None)
     if was_running:
         close_profile(profile_id)
         import time
@@ -575,7 +597,7 @@ def random_fingerprint(profile_id: str):
     
     # Nếu đang chạy thì mở lại luôn với fingerprint mới (giữ nguyên cookies)
     if was_running:
-        result = launch_profile_with_fallback(new_p)
+        result = launch_profile_with_fallback(new_p, previous_request)
         if result["status"] == "launched":
             return {"ok": True, "message": f"Đã random fingerprint mới ({new_p.os}) và mở lại, cookies vẫn giữ!", "profile": new_p.model_dump(), "pid": result["pid"]}
         else:
@@ -1266,9 +1288,8 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
 
     profile = manager.get_profile(profile_id)
     if not profile: raise HTTPException(404, "Profile not found")
-
-    from app.browser import prepare_chrome_136_profile
-    runtime_dir = profile.user_data_dir if engine == "cloakbrowser" else prepare_chrome_136_profile(profile.user_data_dir)
+    from app.browser import profile_runtime_dir
+    runtime_dir = profile_runtime_dir(profile, engine)
     port_file = Path(runtime_dir) / "cdp_port.txt"
 
     with _signup_lock:
@@ -1317,6 +1338,9 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
         nonlocal keep_open
         free_gen_tag = None
         login_state = None
+        close_after_recovery_retries = False
+        needs_manual_login = False
+        password_submitted = False
         import random, time
         # --- Tối ưu: Stagger startup (giãn cách thời gian mở) để các luồng không tranh chấp tài nguyên và không spam API cùng 1 miligiây ---
         time.sleep(random.uniform(0.5, 3.5))
@@ -1334,7 +1358,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         port_file_latest = Path(runtime_dir) / "cdp_port.txt"
                         if port_file_latest.exists():
                             latest_port = int(port_file_latest.read_text().strip())
-                            browser = p.chromium.connect_over_cdp(f"http://localhost:{latest_port}")
+                            browser = connect_profile_browser(p.chromium, f"http://localhost:{latest_port}")
                             context = browser.contexts[0]
                             break
                     except Exception as e:
@@ -1459,7 +1483,11 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                     return
                 
                 # B1: Click nút Login hoặc Sign up (nếu đang ở trang chủ https://higgsfield.ai)
-                initial_login_state = wait_video_login_state(page)
+                # Higgsfield can take tens of seconds to finish its first
+                # navigation on a slow connection.  A short timeout here
+                # makes a still-loading page look like a broken login flow.
+                video_login_timeout_ms = 45000
+                initial_login_state = wait_video_login_state(page, timeout_ms=video_login_timeout_ms)
                 ms_btn_visible = False
                 try:
                     ms_btn_check = page.locator("button:has-text('Continue with Microsoft')")
@@ -1495,40 +1523,166 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         print(f"Cookie consent click failed: {cookie_error}")
                         return False
 
-                if initial_login_state is not True and not ms_btn_visible and "auth/sign-in" not in page.url and "higgsfield.ai/quiz" not in page.url and not _is_microsoft_auth_url(page.url):
-                    accept_cookie_notice()
-                    for selector, label in (
-                        (".hfnav-auth-login", "Login"),
-                        (".hfnav-auth-signup", "Sign up"),
-                    ):
-                        try:
-                            auth_button = page.locator(selector).first
-                            if not auth_button.is_visible(timeout=500):
-                                continue
-                            auth_button.scroll_into_view_if_needed(timeout=1000)
-                            auth_button.click(timeout=2500, force=True)
-                            print(f"Clicked visible {label} button")
-                        except Exception as auth_error:
-                            print(f"Could not click {label} button: {auth_error}")
-                            continue
+                def set_watchdog_note(note):
+                    try:
+                        if hasattr(manager, "update_notes"):
+                            manager.update_notes(profile_id, note)
+                        live_profile = manager.get_profile(profile_id)
+                        if live_profile and live_profile.notes != note:
+                            live_profile.notes = note
+                            manager._save()
+                    except Exception:
+                        pass
 
-                        for _ in range(12):
+                def leave_chrome_for_manual_login(reason):
+                    nonlocal needs_manual_login
+                    needs_manual_login = True
+                    set_watchdog_note("⚠️ Cần đăng nhập thủ công")
+                    print(f"{reason}. Giữ Chrome mở để đăng nhập thủ công.")
+
+                # A slow Higgsfield response is common during startup.  Do not
+                # treat the first missing sign-in button as a terminal failure.
+                # The click can also open the Microsoft flow in a new tab, so
+                # inspect every page in the context while waiting.
+                login_entry_ready = (
+                    initial_login_state is True
+                    or ms_btn_visible
+                    or "auth/sign-in" in page.url
+                    or "higgsfield.ai/quiz" in page.url
+                    or _is_microsoft_auth_url(page.url)
+                )
+                if not login_entry_ready:
+                    max_login_entry_retries = 5
+                    for login_attempt in range(1, max_login_entry_retries + 1):
+                        if login_attempt > 1:
+                            print(
+                                f"Login entry chưa sẵn sàng; tải lại và thử lại "
+                                f"({login_attempt}/{max_login_entry_retries})"
+                            )
                             try:
-                                microsoft_option = page.locator(
-                                    'button:has-text("Continue with Microsoft"):visible'
+                                page.reload(wait_until="domcontentloaded", timeout=30000)
+                            except Exception as reload_error:
+                                print(f"Không tải lại được trang đăng nhập: {type(reload_error).__name__}")
+                            page.wait_for_timeout(3000)
+
+                        # Follow a popup/new tab created by Get started or
+                        # Login.  The old homepage may remain open while the
+                        # actual sign-in page is loading in the new tab.
+                        for candidate in reversed(context.pages):
+                            if candidate.is_closed():
+                                continue
+                            try:
+                                candidate_url = candidate.url.lower()
+                                candidate_has_signin = (
+                                    _is_microsoft_auth_url(candidate_url)
+                                    or "higgsfield.ai/auth" in candidate_url
+                                    or "higgsfield.ai/quiz" in candidate_url
+                                    or candidate.locator(
+                                        'button:has-text("Continue with Microsoft"):visible'
+                                    ).count() > 0
                                 )
-                                if microsoft_option.count() and microsoft_option.first.is_visible(timeout=300):
-                                    ms_btn_visible = True
+                                if candidate_has_signin:
+                                    page = candidate
+                                    page.bring_to_front()
                                     break
                             except Exception:
-                                pass
-                            if _is_microsoft_auth_url(page.url) or "higgsfield.ai/quiz" in page.url:
+                                continue
+
+                        # The sign-in popup may already be present even when
+                        # the navigation buttons are not.  Check it on every
+                        # retry so we do not reload away a usable popup.
+                        try:
+                            microsoft_option = page.locator(
+                                'button:has-text("Continue with Microsoft"):visible'
+                            )
+                            if microsoft_option.count() and microsoft_option.first.is_visible(timeout=300):
+                                ms_btn_visible = True
+                                login_entry_ready = True
                                 break
-                            page.wait_for_timeout(500)
-                        if ms_btn_visible or _is_microsoft_auth_url(page.url) or "higgsfield.ai/quiz" in page.url:
-                            break
-                        print(f"{label} did not open Microsoft sign-in; trying the other button.")
+                        except Exception:
+                            pass
+
                         accept_cookie_notice()
+                        for selector, label in (
+                            (".hfnav-auth-login", "Login"),
+                            (".hfnav-auth-signup", "Sign up"),
+                            (VIDEO_GET_STARTED, "Get started"),
+                        ):
+                            try:
+                                auth_button = page.locator(selector).first
+                                if not auth_button.is_visible(timeout=500):
+                                    continue
+                                auth_button.scroll_into_view_if_needed(timeout=1000)
+                                auth_button.click(timeout=2500, force=True)
+                                print(f"Clicked visible {label} button")
+                            except Exception as auth_error:
+                                print(f"Could not click {label} button: {auth_error}")
+                                continue
+
+                            for _ in range(40):
+                                # Re-check newly opened tabs on every poll;
+                                # navigation may complete after the click.
+                                for candidate in reversed(context.pages):
+                                    if candidate.is_closed():
+                                        continue
+                                    try:
+                                        candidate_url = candidate.url.lower()
+                                        candidate_has_signin = (
+                                            _is_microsoft_auth_url(candidate_url)
+                                            or "higgsfield.ai/auth" in candidate_url
+                                            or "higgsfield.ai/quiz" in candidate_url
+                                            or candidate.locator(
+                                                'button:has-text("Continue with Microsoft"):visible'
+                                            ).count() > 0
+                                        )
+                                        if candidate_has_signin:
+                                            page = candidate
+                                            page.bring_to_front()
+                                            break
+                                    except Exception:
+                                        continue
+                                try:
+                                    microsoft_option = page.locator(
+                                        'button:has-text("Continue with Microsoft"):visible'
+                                    )
+                                    if microsoft_option.count() and microsoft_option.first.is_visible(timeout=300):
+                                        ms_btn_visible = True
+                                        break
+                                except Exception:
+                                    pass
+                                if _is_microsoft_auth_url(page.url) or "higgsfield.ai/quiz" in page.url:
+                                    break
+                                page.wait_for_timeout(500)
+                            if ms_btn_visible or _is_microsoft_auth_url(page.url) or "higgsfield.ai/quiz" in page.url:
+                                break
+                            print(f"{label} did not open Microsoft sign-in; trying the other button.")
+                            accept_cookie_notice()
+
+                        login_entry_ready = (
+                            ms_btn_visible
+                            or "auth/sign-in" in page.url
+                            or "higgsfield.ai/quiz" in page.url
+                            or _is_microsoft_auth_url(page.url)
+                        )
+                        if login_entry_ready:
+                            break
+
+                    if not login_entry_ready:
+                        reason = (
+                            "Login entry did not reach sign-in sau "
+                            f"{max_login_entry_retries} lần thử"
+                        )
+                        # This is commonly a slow/blocked navigation rather
+                        # than a credential failure.  Keep the browser open so
+                        # the user can see the page finish loading and retry
+                        # manually instead of losing the session window.
+                        keep_open = True
+                        with _signup_lock:
+                            signup_options["keep_open"] = True
+                        leave_chrome_for_manual_login(
+                            f"{reason}; trang có thể vẫn đang tải"
+                        )
+                        return
                 
                 # B2: Đợi popup "Welcome to Higgsfield" xuất hiện hoặc phát hiện đã login
                 already_logged_in = initial_login_state is True
@@ -1559,6 +1713,25 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                     print(f"Lỗi chờ popup: {e}")
                 
                 page.wait_for_timeout(1000)
+
+                def stop_for_manual_step():
+                    if has_security_info_confirmation(page):
+                        if click_microsoft_looks_good(page):
+                            print("Watchdog: clicked Microsoft security information confirmation")
+                            page.wait_for_timeout(1000)
+                        else:
+                            print("Watchdog: could not click Microsoft security information confirmation; will retry")
+                        return False
+                    if not has_microsoft_password_lockout(page):
+                        return False
+                    set_watchdog_note(MICROSOFT_PASSWORD_LOCKOUT_NOTE)
+                    print(MICROSOFT_PASSWORD_LOCKOUT_MESSAGE)
+                    if signup_options.get("manual_open"):
+                        try:
+                            page.bring_to_front()
+                        except Exception:
+                            pass
+                    return True
 
                 ms_email = None
                 ms_password = None
@@ -1602,19 +1775,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                 print("Clicked 'Continue with Microsoft'!")
                         except Exception as e:
                             if not _is_microsoft_auth_url(page.url):
-                                if signup_options.get("manual_open"):
-                                    keep_open = True
-                                    signup_options["keep_open"] = True
-                                else:
-                                    keep_open = False
-                                    signup_options["keep_open"] = False
-                                live_profile = manager.get_profile(profile_id)
-                                if live_profile:
-                                    if hasattr(manager, "update_notes"):
-                                        manager.update_notes(profile_id, "⚠️ Cần đăng nhập thủ công")
-                                    live_profile.notes = "⚠️ Cần đăng nhập thủ công"
-                                    manager._save()
-                                print(f"Login entry did not reach Microsoft sign-in: {e}; {'giữ Chrome mở' if signup_options.get('manual_open') else 'đóng Chrome theo luồng tự động'}.")
+                                leave_chrome_for_manual_login(f"Login entry did not reach Microsoft sign-in: {e}")
                                 return
                     else:
                         print(f"Trang hiện tại đã ở Microsoft sign-in ({page.url}), tiếp tục đăng nhập...")
@@ -1649,23 +1810,13 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         )
                     )
                     if not already_logged_in and not auth_transitioned:
-                        if signup_options.get("manual_open"):
-                            keep_open = True
-                            signup_options["keep_open"] = True
-                        else:
-                            keep_open = False
-                            signup_options["keep_open"] = False
-                        live_profile = manager.get_profile(profile_id)
-                        if live_profile:
-                            if hasattr(manager, "update_notes"):
-                                manager.update_notes(profile_id, "⚠️ Cần đăng nhập thủ công")
-                            live_profile.notes = "⚠️ Cần đăng nhập thủ công"
-                            manager._save()
-                        print(f"Login chưa chuyển khỏi homepage sau khi bấm; {'giữ Chrome để đăng nhập thủ công' if signup_options.get('manual_open') else 'đóng Chrome theo luồng tự động'}.")
+                        leave_chrome_for_manual_login("Login chưa chuyển khỏi trang hiện tại")
                         return
                     
                     if ms_email and ms_password:
                         page.wait_for_timeout(500)
+                        if stop_for_manual_step():
+                            return
                         print(f"MS login page URL: {page.url}")
                         
                         # Kiểm tra ngay xem có nút "Use your password" / "Sử dụng mật khẩu" không
@@ -1704,23 +1855,11 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             if not email_found:
                                 raise ValueError("Không thấy ô nhập email")
                             
-                            # Dùng JavaScript để set giá trị và trigger Knockout binding (trang MS dùng Knockout.js)
-                            filled = page.evaluate("""(email) => {
-                                const el = document.getElementById('i0116');
-                                if (!el) return false;
-                                el.focus();
-                                // Set native input value
-                                const nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                                nativeInputValueSetter.call(el, email);
-                                // Trigger all necessary events for Knockout
-                                el.dispatchEvent(new Event('input', { bubbles: true }));
-                                el.dispatchEvent(new Event('change', { bubbles: true }));
-                                el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
-                                return el.value === email;
-                            }""", ms_email)
+                            email_input = page.locator('#i0116:not([type="hidden"])').first
+                            filled = type_like_human(email_input, ms_email)
                             
                             page.wait_for_timeout(800)
-                            print(f"Filled email via JS: {ms_email} | success={filled}")
+                            print(f"Filled email by keyboard | success={filled}")
                             
                             # Click nút Tiếp theo / Next bằng JS - thử cả 2 kiểu button MS cũ và mới
                             clicked = page.evaluate("""() => {
@@ -1742,18 +1881,35 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         except Exception as e:
                             print(f"Error filling email: {e}")
                         
-                        # Kiểm tra xem có bị chuyển hướng sang trang "Xác minh email của bạn" (chọn phương thức xác thực) không
-                        # Nếu có, bấm "Sử dụng mật khẩu của bạn" để quay lại form mật khẩu
+                        # Microsoft Fluent UI có thể đi qua trang "Verify your
+                        # email" trước khi hiện danh sách phương thức. Ở
+                        # trang này phải chọn "Other ways to sign in", rồi
+                        # chọn "Use your password" ở trang kế tiếp.
                         try:
-                            page.wait_for_timeout(100 if is_v2_account else 500)
-                            if page.url.startswith("https://higgsfield.ai") or "fido" in page.url: 
-                                raise ValueError("Already logged in or stuck on fido page, skipping use password")
-                            
-                            if click_use_password(page):
-                                print("Clicked 'Sử dụng mật khẩu của bạn' (Use your password)")
-                                page.wait_for_timeout(1500)
+                            password_deadline = time.monotonic() + 12
+                            while time.monotonic() < password_deadline:
+                                if page.url.startswith("https://higgsfield.ai") or "fido" in page.url:
+                                    break
+                                try:
+                                    password_visible = page.locator(
+                                        'input[type="password"]:visible, #i0118:visible, '
+                                        'input[name="passwd"]:visible, #passwordEntry:visible'
+                                    ).count() > 0
+                                except Exception:
+                                    password_visible = False
+                                if password_visible:
+                                    break
+                                if click_other_ways_to_sign_in(page):
+                                    print("Watchdog: clicked 'Other ways to sign in' after email")
+                                    page.wait_for_timeout(900)
+                                    continue
+                                if click_use_password(page):
+                                    print("Watchdog: clicked 'Use your password' after email")
+                                    page.wait_for_timeout(900)
+                                    continue
+                                page.wait_for_timeout(300)
                         except Exception as e:
-                            print(f"Error checking 'Sử dụng mật khẩu': {e}")
+                            print(f"Error advancing Microsoft sign-in method: {e}")
                             pass
                             
                         # Điền mật khẩu
@@ -1767,6 +1923,8 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             password_deadline = time.monotonic() + 10
                             password_ready = False
                             while time.monotonic() < password_deadline:
+                                if stop_for_manual_step():
+                                    return
                                 if page.locator('input[type="password"]:visible, #i0118:visible, input[name="passwd"]:visible, #passwordEntry:visible').count() > 0:
                                     password_ready = True
                                     break
@@ -1780,27 +1938,16 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             if not password_ready:
                                 raise ValueError("Password form did not appear within 10s")
                             
-                            # Dùng JavaScript để set giá trị và trigger Knockout binding
-                            filled_pwd = page.evaluate("""(pwd) => {
-                                // Thử từng selector
-                                const sel = ['#i0118', 'input[name="passwd"]', 'input[type="password"]:not(.moveOffScreen)', '#passwordEntry'];
-                                let el = null;
-                                for (const s of sel) {
-                                    const found = document.querySelector(s);
-                                    if (found && (found.offsetParent !== null || found.getClientRects().length > 0)) { el = found; break; }
-                                }
-                                if (!el) return false;
-                                el.focus();
-                                const nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                                nativeInputValueSetter.call(el, pwd);
-                                el.dispatchEvent(new Event('input', { bubbles: true }));
-                                el.dispatchEvent(new Event('change', { bubbles: true }));
-                                el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
-                                return el.value.length > 0;
-                            }""", ms_password)
+                            password_input = page.locator(
+                                '#i0118:visible, input[name="passwd"]:visible, '
+                                'input[type="password"]:not(.moveOffScreen):visible, #passwordEntry:visible'
+                            ).first
+                            filled_pwd = type_like_human(password_input, ms_password)
                             
                             page.wait_for_timeout(800)
-                            print(f"Filled password via JS | success={filled_pwd}")
+                            if stop_for_manual_step():
+                                return
+                            print(f"Filled password by keyboard | success={filled_pwd}")
                             if not filled_pwd:
                                 raise ValueError("Password was not filled; continue with watchdog")
                             
@@ -1818,9 +1965,12 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                 return null;
                             }""")
                             print(f"Clicked Sign in after password via: {clicked_signin}")
+                            password_submitted = True
                             page.wait_for_timeout(4000)
                         except Exception as e:
                             print(f"Error filling password: {e}")
+                        if stop_for_manual_step():
+                            return
                         
                         # === TinyHost API Helpers ===
                         import urllib.request, json as json_mod, re as re_mod, string, random as random_mod
@@ -1874,7 +2024,6 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                 # === Vòng lặp toàn cầu xử lý các trang sau khi đăng nhập (Quiz, Yes/Accept, FIDO, Turnstile) ===
                 print("Handling post-login popups...")
                 quiz_state = {}
-                quiz_completed = False
                 captcha_active = False
                 keep_open_before_captcha = keep_open
                 callback_reloads = 0
@@ -1887,19 +2036,16 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                 recovery_api_denied = False
                 recovery_last_web_code = ""
                 use_password_last_click = 0.0
-                verify_error_human_clicks = 0
+                rejected_recovery_codes = set()
+                # Close only after the fifth visible wrong-code error.  The
+                # first four errors still get a fresh mailbox code and a
+                # normal retry.
+                max_recovery_retries = 4
+                recovery_restart_attempts = 0
+                recovery_back_attempts = None
+                wrong_code_error_count = 0
+                wrong_code_error_active = False
                 original_profile_note = getattr(profile, "notes", "") or ""
-
-                def set_watchdog_note(note):
-                    try:
-                        if hasattr(manager, "update_notes"):
-                            manager.update_notes(profile_id, note)
-                        live_profile = manager.get_profile(profile_id)
-                        if live_profile and live_profile.notes != note:
-                            live_profile.notes = note
-                            manager._save()
-                    except Exception:
-                        pass
 
                 def restore_watchdog_note():
                     try:
@@ -1937,7 +2083,10 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                     nonlocal recovery_known_uids, recovery_baseline_ready
                     nonlocal recovery_code_requested, recovery_last_poll
                     nonlocal recovery_api_denied, recovery_last_web_code, keep_open
-                    nonlocal use_password_last_click, verify_error_human_clicks
+                    nonlocal use_password_last_click, recovery_restart_attempts, recovery_back_attempts
+                    nonlocal wrong_code_error_count, wrong_code_error_active
+                    nonlocal password_submitted
+                    nonlocal close_after_recovery_retries
                     if not ms_email or not ms_password:
                         return False
                     try:
@@ -1966,10 +2115,108 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                     pass
                             return None
 
+                        def otp_rejected():
+                            error = first_visible('#iVerifyCodeError') or first_visible(
+                                '.alert-error, [role="alert"], .fui-Field__validationMessage, [id$="__validationMessage"]'
+                            )
+                            if error is None:
+                                return False
+                            try:
+                                message = error.inner_text(timeout=500).lower().replace("’", "'")
+                            except Exception:
+                                return False
+                            return any(text in message for text in (
+                                "didn't work", "did not work", "invalid code", "code has expired",
+                                "wrong code", "send yourself a new code", "code is incorrect",
+                                "không hoạt động", "hết hạn", "không đúng",
+                            ))
+
+                        def note_wrong_code_error():
+                            """Count each newly displayed Microsoft wrong-code error once."""
+                            nonlocal wrong_code_error_count, wrong_code_error_active
+                            nonlocal close_after_recovery_retries
+                            visible = otp_rejected()
+                            if not visible:
+                                wrong_code_error_active = False
+                                return False
+                            if not wrong_code_error_active:
+                                wrong_code_error_count += 1
+                                wrong_code_error_active = True
+                                print(
+                                    f"Watchdog: phát hiện lỗi mã Microsoft "
+                                    f"({wrong_code_error_count}/5)"
+                                )
+                            if wrong_code_error_count > max_recovery_retries:
+                                close_after_recovery_retries = True
+                                set_watchdog_note(
+                                    "⚠️ Xác minh Microsoft: mã sai quá 4 lần"
+                                )
+                                print(
+                                    "Watchdog: lỗi mã Microsoft xuất hiện quá 4 lần; "
+                                    "đóng Chrome và dừng job"
+                                )
+                                return True
+                            return False
+
+                        if note_wrong_code_error():
+                            return True
+
+                        def submit_recovery_code(code, source):
+                            nonlocal recovery_last_web_code, recovery_code_requested
+                            submitted = fill_and_submit_otp(page, code, first_visible)
+                            if submitted:
+                                print(f"Watchdog: submitted OTP ({source}); waiting for Microsoft")
+                            page.wait_for_timeout(3000)
+                            # Some forms submit automatically when the last digit is entered.
+                            if submitted or otp_rejected():
+                                recovery_last_web_code = code
+                                recovery_code_requested = False
+                            return submitted
+
                         # Microsoft "Stay signed in?" (Duy trì đăng nhập?)
                         if _click_microsoft_kmsi_yes(page):
                             print("Watchdog: Đã bấm 'Yes' tại trang Stay signed in (Duy trì đăng nhập)!")
                             page.wait_for_timeout(1500)
+                            return True
+
+                        # On the new Fluent UI flow, the first page after
+                        # submitting the email is "Verify your email". It
+                        # must go through "Other ways to sign in" before the
+                        # password option is available.
+                        try:
+                            password_already_visible = first_visible(
+                                'input[type="password"]:visible, #i0118:visible, '
+                                'input[name="passwd"]:visible, #passwordEntry:visible'
+                            ) is not None
+                        except Exception:
+                            password_already_visible = False
+
+                        # V2 may land directly on Microsoft's "Almost there"
+                        # page.  It has no email input, so select the recovery
+                        # email card before looking for the confirmation form.
+                        if (
+                            is_v2_account and recovery_email and not password_already_visible
+                            and "almost there" in body_lower
+                            and click_recovery_email_tile(
+                                page, recovery_email.rsplit("@", 1)[-1].lower()
+                            )
+                        ):
+                            recovery_code_requested = False
+                            recovery_last_poll = 0.0
+                            recovery_last_web_code = ""
+                            print("Watchdog: selected V2 recovery email tile on 'Almost there'")
+                            return True
+                        if (
+                            not password_already_visible
+                            and (
+                                "verify your email" in body_lower
+                                or "xác minh email" in body_lower
+                                or "other ways to sign in" in body_lower
+                                or "các cách khác để đăng nhập" in body_lower
+                            )
+                            and click_other_ways_to_sign_in(page)
+                        ):
+                            print("Watchdog: clicked 'Other ways to sign in'")
                             return True
 
                         # Microsoft may show a method picker while a generic email
@@ -2026,9 +2273,10 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                 exact_otp_input is not None
                                 or "enter the code" in body_lower
                                 or "enter code" in body_lower
+                                or "enter your security code" in body_lower
                                 or "nhập mã" in body_lower
                             )
-                            if is_otp_stage and not recovery_code_requested:
+                            if is_otp_stage and not recovery_code_requested and not recovery_last_web_code:
                                 recovery_code_requested = True
                                 print("Watchdog: detected Microsoft OTP screen (codeEntry / Enter the code)")
 
@@ -2047,6 +2295,31 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                         recovery_baseline_ready = False
                                         print("Watchdog: selected recovery email radio")
                                         return True
+
+                                # New Fluent UI screens ("Almost there" /
+                                # "Sign in another way") render the recovery
+                                # method as a data-testid=tile card instead
+                                # of a radio or a plain link.
+                                try:
+                                    if recovery_api_denied:
+                                        raise MailboxAccessDenied("API disabled after access denial")
+                                    recovery_known_uids, _ = fetch_roundcube_messages(
+                                        recovery_email, recovery_password
+                                    )
+                                    recovery_baseline_ready = True
+                                except MailboxAccessDenied:
+                                    recovery_api_denied = True
+                                    recovery_baseline_ready = False
+                                except Exception as baseline_error:
+                                    recovery_baseline_ready = False
+                                    print(f"Recovery mailbox baseline error: {baseline_error}")
+                                if click_recovery_email_tile(page, recovery_domain):
+                                    recovery_code_requested = False
+                                    recovery_last_poll = 0.0
+                                    recovery_last_web_code = ""
+                                    print("Watchdog: selected V2 recovery email tile")
+                                    return True
+
                             recovery_choice = page.evaluate_handle(r"""([domain, prefix]) => {
                                 const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
                                 const nodes = [...document.querySelectorAll('button, a, [role="button"], [role="option"], div')];
@@ -2116,6 +2389,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             )
                             is_recovery_confirmation = (
                                 not has_use_password
+                                and not is_otp_stage
                                 and recovery_input is not None
                                 and (
                                     exact_recovery_input is not None
@@ -2143,39 +2417,20 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                     is_recovery_confirmation = True
 
                             if is_recovery_confirmation:
-                                # Legacy account.live.com already appends the domain.
-                                domain_label = first_visible('#iConfirmProofEmailDomain')
+                                # Always type the complete recovery address.  Some
+                                # account.live.com variants render the domain as a
+                                # separate suffix next to the input, but the field
+                                # still accepts/validates the complete address.  The
+                                # old branch stripped everything after '@', which
+                                # left only the local part and caused the temporary
+                                # service error shown by Microsoft.
                                 proof_text = recovery_email
-                                if domain_label is not None:
-                                    try:
-                                        displayed_domain = domain_label.inner_text().strip().lower()
-                                        if displayed_domain and displayed_domain == "@" + recovery_domain:
-                                            proof_text = recovery_email.rsplit("@", 1)[0]
-                                    except Exception:
-                                        pass
-                                print(f"Watchdog: điền email khôi phục ({proof_text}) vào ô xác minh...")
+                                print("Watchdog: điền email khôi phục vào ô xác minh...")
                                 try:
                                     recovery_input.click(timeout=1000)
                                 except Exception:
                                     pass
-                                recovery_input.fill(proof_text, timeout=3000)
-                                try:
-                                    page.evaluate(r"""(val) => {
-                                        const el = document.getElementById('iProofEmail') || 
-                                                   document.querySelector('input[name="iProofEmail"]') || 
-                                                   document.querySelector('input[name="ProofConfirmation"]') || 
-                                                   document.querySelector('input[type="email"]:not([type="radio"])') || 
-                                                   document.querySelector('input[type="text"]:not([type="hidden"]):not([type="radio"])');
-                                        if (!el) return;
-                                        el.focus();
-                                        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-                                        if (setter) setter.call(el, val);
-                                        el.dispatchEvent(new Event('input', { bubbles: true }));
-                                        el.dispatchEvent(new Event('change', { bubbles: true }));
-                                        el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
-                                    }""", proof_text)
-                                except Exception:
-                                    pass
+                                type_like_human(recovery_input, proof_text)
 
                                 if not recovery_baseline_ready and not recovery_api_denied:
                                     try:
@@ -2200,7 +2455,8 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                 recovery_code_requested = True
                                 recovery_last_poll = 0.0
                                 recovery_last_web_code = ""
-                                print(f"Watchdog: entered recovery email ({proof_text}) and requested code")
+                                recovery_back_attempts = None
+                                print("Watchdog: entered recovery email and requested code")
                                 return True
 
                             otp_input = (
@@ -2212,40 +2468,72 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                     'input[inputmode="numeric"], input[name="otc"], #iOttText, input[autocomplete="one-time-code"]'
                                 )
                             )
-                            if otp_input is not None:
+                            if otp_input is not None or is_otp_stage:
+                                if otp_rejected():
+                                    if recovery_back_attempts is None:
+                                        if wrong_code_error_count > max_recovery_retries:
+                                            close_after_recovery_retries = True
+                                            set_watchdog_note("⚠️ Xác minh Microsoft: mã sai quá 4 lần")
+                                            print("Watchdog: Microsoft vẫn từ chối mã quá 4 lần; đóng Chrome")
+                                            return True
+                                        if recovery_last_web_code:
+                                            rejected_recovery_codes.add(recovery_last_web_code)
+                                        elif otp_input is not None:
+                                            try:
+                                                rejected_code = otp_input.input_value(timeout=500).strip()
+                                                if rejected_code.isdigit() and len(rejected_code) >= 4:
+                                                    rejected_recovery_codes.add(rejected_code)
+                                            except Exception:
+                                                pass
+                                        recovery_restart_attempts += 1
+                                        recovery_back_attempts = 0
+                                        recovery_code_requested = False
+                                        recovery_baseline_ready = False
+                                        recovery_last_poll = 0.0
+                                        recovery_last_web_code = ""
+                                    retry_wait_ms = random.randint(2500, 6500)
+                                    print(
+                                        f"Watchdog: mã Microsoft không đúng; đợi "
+                                        f"{retry_wait_ms / 1000:.1f} giây trước khi thử lại "
+                                        f"({recovery_restart_attempts}/{max_recovery_retries})"
+                                    )
+                                    current_page_url = page.url
+                                    page.wait_for_timeout(retry_wait_ms)
+                                    if page.url != current_page_url or not otp_rejected():
+                                        return True
+                                    if recovery_back_attempts >= max_recovery_retries:
+                                        close_after_recovery_retries = True
+                                        set_watchdog_note("⚠️ Xác minh Microsoft: không quay lại được bước yêu cầu mã")
+                                        print("Watchdog: không quay lại được bước xác minh sau 3 lần; đóng Chrome")
+                                        return True
+                                    recovery_back_attempts += 1
+                                    try:
+                                        previous_step = first_visible(
+                                            'a:has-text("Use a different verification option"), '
+                                            'button:has-text("Use a different verification option"), '
+                                            '[role="button"]:has-text("Use a different verification option"), '
+                                            'a:has-text("Sử dụng tùy chọn xác minh khác"), '
+                                            'button:has-text("Sử dụng tùy chọn xác minh khác")'
+                                        )
+                                        if previous_step is not None and recovery_back_attempts == 1:
+                                            previous_step.click(timeout=3000)
+                                        else:
+                                            page.go_back(wait_until="domcontentloaded", timeout=10000)
+                                        page.wait_for_timeout(800)
+                                    except Exception as restart_error:
+                                        print(f"Watchdog: chưa quay lại được bước xác minh: {type(restart_error).__name__}")
+                                    return True
+
+                                if recovery_last_web_code:
+                                    return True  # Wait for the submitted code to be accepted or rejected.
                                 if not recovery_code_requested:
                                     recovery_code_requested = True
-                                try:
-                                    verify_error = first_visible(
-                                        '#iVerifyCodeError, .alert-error, [role="alert"], .fui-Field__validationMessage, [id$="__validationMessage"]'
-                                    )
-                                    if verify_error is not None:
-                                        error_text = verify_error.inner_text(timeout=500).lower()
-                                        if (
-                                            "didn't work" in error_text
-                                            or "did not work" in error_text
-                                            or "không hoạt động" in error_text
-                                            or "hết hạn" in error_text
-                                            or "không đúng" in error_text
-                                        ):
-                                            next_btn = first_visible(
-                                                '#iVerifyCodeAction, input#iVerifyCodeAction, input[value="Next"], '
-                                                'button:has-text("Next"), #idSubmit_SAOTCC_Continue, '
-                                                'button[data-testid="primaryButton"], input[type="submit"]'
-                                            )
-                                            if next_btn is not None and verify_error_human_clicks < 3:
-                                                verify_error_human_clicks += 1
-                                                print(f"Watchdog: Thấy cảnh báo 'That code didn't work' (#iVerifyCodeError) -> bấm nút Next (#iVerifyCodeAction) như người thật (lần {verify_error_human_clicks}/3)...")
-                                                click_human_like(page, next_btn)
-                                                page.wait_for_timeout(1500)
-                                                return True
-                                            else:
-                                                recovery_code_requested = True
-                                                verify_error_human_clicks = 0
-                                                print("Watchdog: Microsoft rejected OTP after human click attempts; refreshing mailbox")
-                                except Exception:
-                                    pass
+
                             if (otp_input is not None or is_otp_stage) and recovery_code_requested:
+                                now = time.monotonic()
+                                if now - recovery_last_poll < 4:
+                                    return True
+                                recovery_last_poll = now
                                 if recovery_email.lower().endswith("@fviainboxes.com"):
                                     if signup_options.get("manual_open"):
                                         keep_open = True
@@ -2253,17 +2541,17 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                     try:
                                         web_code = read_code_in_fviainboxes_tab(
                                             context, recovery_email, refresh=True,
-                                            exclude_codes={recovery_last_web_code},
+                                            exclude_codes=rejected_recovery_codes | {recovery_last_web_code},
+                                            return_to=page,
                                         )
                                     except Exception as web_mail_error:
                                         print(f"fviainboxes tab: {web_mail_error}")
                                         return False
-                                    if web_code:
-                                        fill_and_submit_otp(page, web_code, first_visible)
-                                        recovery_last_web_code = web_code
-                                        recovery_code_requested = False
-                                        print(f"Watchdog: submitted OTP {web_code} from fviainboxes tab")
-                                        return True
+                                    if (
+                                        web_code and page.url.lower() == current_url
+                                        and otp_input is not None and otp_input.is_visible()
+                                    ):
+                                        return submit_recovery_code(web_code, "fviainboxes")
                                     return False
 
                                 if recovery_api_denied:
@@ -2274,33 +2562,25 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                         web_code = read_code_in_smail_tab(
                                             context, recovery_email, recovery_password,
                                             refresh=True,
-                                            exclude_codes={recovery_last_web_code},
+                                            exclude_codes=rejected_recovery_codes | {recovery_last_web_code},
                                         )
                                     except Exception as web_mail_error:
                                         print(f"Mailbox tab: {web_mail_error}")
                                         return False
                                     if web_code:
-                                        fill_and_submit_otp(page, web_code, first_visible)
-                                        recovery_last_web_code = web_code
-                                        recovery_code_requested = False
-                                        print("Watchdog: submitted OTP from smail1s tab")
-                                        return True
+                                        return submit_recovery_code(web_code, "smail1s")
                                     return False
-                                now = time.monotonic()
-                                if now - recovery_last_poll < 4:
-                                    return False
-                                recovery_last_poll = now
                                 try:
                                     current_uids, otp_code = fetch_roundcube_messages(
                                         recovery_email, recovery_password
                                     )
                                     has_new_message = bool(current_uids - recovery_known_uids)
+                                    if otp_code and otp_code not in rejected_recovery_codes and (has_new_message or not recovery_baseline_ready):
+                                        handled = submit_recovery_code(otp_code, "Roundcube")
+                                        if recovery_last_web_code == otp_code:
+                                            recovery_known_uids.update(current_uids)
+                                        return handled
                                     recovery_known_uids.update(current_uids)
-                                    if otp_code and (has_new_message or not recovery_baseline_ready):
-                                        fill_and_submit_otp(page, otp_code, first_visible)
-                                        recovery_code_requested = False
-                                        print("Watchdog: filled V2 recovery code and clicked Next")
-                                        return True
                                     print("Watchdog: waiting for a new recovery code")
                                 except MailboxAccessDenied:
                                     recovery_api_denied = True
@@ -2328,7 +2608,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             )
                         if email_input is not None:
                             if email_input.input_value() != ms_email:
-                                email_input.fill(ms_email, timeout=3000)
+                                type_like_human(email_input, ms_email, timeout=3000, delay=35)
                             page.wait_for_timeout(250)
                             next_button = first_visible(
                                 '#idSIButton9, button[data-testid="primaryButton"], '
@@ -2347,7 +2627,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         )
                         if password_input is not None:
                             if not password_input.input_value():
-                                password_input.fill(ms_password, timeout=3000)
+                                type_like_human(password_input, ms_password, timeout=3000, delay=40)
                             page.wait_for_timeout(250)
                             submit_button = first_visible(
                                 '#idSIButton9, button[data-testid="primaryButton"], '
@@ -2364,7 +2644,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                     return False
 
                 login_restarts = 0
-                claim_username_clicked = False
+                video_login_reloaded = False
                 for _ in range(720):
                     # Poll quickly so three concurrent browsers do not sit on a stale step.
                     try:
@@ -2372,6 +2652,8 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                     except Exception:
                         _is_quiz = False
                     page.wait_for_timeout(500 if _is_quiz else 800)
+                    if stop_for_manual_step():
+                        return
                     
                     # Vòng lặp chính xử lý các form bật lên
                     
@@ -2531,6 +2813,8 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         print("Watchdog: Cloudflare đã xác minh xong, tiếp tục tự động.")
 
                     if handle_microsoft_credentials():
+                        if close_after_recovery_retries:
+                            return
                         watchdog_state = ""
                         watchdog_state_since = time.monotonic()
                         page.wait_for_timeout(700)
@@ -2619,7 +2903,9 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             cur_url = page.url
 
                     if any(s in cur_url for s in ["/ai/video", "genjutsu", "/supercomputer", "/canvas", "/cinema", "/marketing", "/shorts", "/mcp"]) and "quiz" not in cur_url:
-                        login_state = wait_video_login_state(page)
+                        login_state = wait_video_login_state(page, timeout_ms=video_login_timeout_ms)
+                        if page.url != cur_url:
+                            continue  # The tab may have moved to sign-in or onboarding while we waited.
                         if login_state is True:
                             try:
                                 page.wait_for_url(lambda u: "quiz" in u, timeout=2000)
@@ -2629,14 +2915,22 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                 print("Đã đăng nhập thành công vào Higgsfield! Tiến hành check Free Gen...")
                                 break
                         if login_state is None:
+                            if video_login_reloaded:
+                                set_watchdog_note("⚠️ Higgsfield: trang video chưa tải xong")
+                                print(f"Higgsfield ({engine}): vẫn đang tải trang video sau khi chờ và tải lại một lần.")
+                                return
+                            video_login_reloaded = True
                             page.reload(wait_until="domcontentloaded", timeout=30000)
                             continue
+                        video_login_reloaded = False
                         login_restarts += 1
                         if login_restarts > 5:
                             print("Login chưa thành công sau 5 lần khởi động lại luồng.")
                             break
                         print(f"Còn nút Login/Sign up; tự đăng nhập lại lần {login_restarts}/5")
                         auth_button = page.locator('button.hfnav-auth-login:visible, button.hfnav-auth-signup:visible').first
+                        if auth_button.count() == 0:
+                            auth_button = page.locator(VIDEO_GET_STARTED).first
                         if auth_button.count() > 0:
                             auth_button.click(timeout=3000, force=True)
                         else:
@@ -2647,6 +2941,8 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             microsoft_button.click(timeout=3000, force=True)
                             recovery_code_requested = False
                             recovery_baseline_ready = False
+                            recovery_last_web_code = ""
+                            recovery_back_attempts = None
                         except Exception as restart_error:
                             print(f"Chưa mở được Microsoft: {restart_error}; tải lại trang video")
                             page.goto(HIGGSFIELD_URL, wait_until="domcontentloaded", timeout=30000)
@@ -2654,13 +2950,12 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         
                     # 0.5 Kiểm tra popup Congratulations (Upgrade promotion)
                     try:
-                        has_congrats = page.evaluate("""() => {
+                        has_congrats = "higgsfield.ai/quiz" not in cur_url and page.evaluate("""() => {
                             const html = document.body ? document.body.innerText : '';
                             return html.includes('Congratulations!') || html.includes('55% OFF') || html.includes('promocode is applied');
                         }""")
                         if has_congrats:
                             print("Đã gặp popup Congratulations! Đăng ký hoàn tất.")
-                            quiz_completed = True
                             try:
                                 closed = page.evaluate("""() => {
                                     const dialogs = document.querySelectorAll('[role="dialog"]');
@@ -2713,76 +3008,19 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             }""")
                         except: pass
                         
-                        # 1.5 Kiểm tra trang Claim Username (Bước cuối cùng)
-                        is_claim_username = False
-                        try:
-                            claim_loc = page.locator('text="Claim your username", text="Claim username"')
-                            if claim_loc.count() > 0 and claim_loc.first.is_visible(timeout=500):
-                                is_claim_username = True
-                                page.evaluate("""() => {
-                                    const labels = document.querySelectorAll('label');
-                                    for(let l of labels) {
-                                        if(l.innerText.includes('Terms of Use') || l.innerText.includes('Privacy Policy')) {
-                                            const cb = l.querySelector('input[type="checkbox"]');
-                                            if (cb && !cb.checked) {
-                                                l.click();
-                                            }
-                                        }
-                                    }
-                                }""")
-                                print("Quiz: Tích chọn 'I agree to the Terms of Use' (JS)")
-                                page.wait_for_timeout(500)
-                        except Exception as e:
-                            pass
-
-                        quiz_advanced = handle_quiz_step(page, quiz_state)
-                        
-                        # Nếu vừa hoàn tất bước Claim Username (hoặc đã bấm trước đó) -> lập tức chuyển trang Video để check Free Gen
-                        if is_claim_username and (quiz_advanced or quiz_state.get("step_claimed")):
-                            claim_username_clicked = True
-                            quiz_state["step_claimed"] = True
-                            print("Quiz: Đã hoàn tất bước 'Claim your username'! Đang chuyển thẳng sang trang Video để check Free Gen...")
-                            page.wait_for_timeout(1500)
+                        handle_quiz_step(page, quiz_state)
+                        if "higgsfield.ai/quiz" not in page.url:
+                            continue  # Let the site's own navigation finish.
+                        if quiz_state.get("completed"):
+                            print("Quiz: đã hiện màn hình hoàn tất, chuyển sang trang Video.")
                             navigate_higgsfield(page, HIGGSFIELD_URL)
-                            page.wait_for_timeout(2000)
-                            continue
-
-                        if claim_username_clicked:
-                            print("Quiz: Đã xử lý Claim username, đang chuyển thẳng sang trang Video để check Free Gen...")
-                            page.wait_for_timeout(1000)
-                            navigate_higgsfield(page, HIGGSFIELD_URL)
-                            page.wait_for_timeout(2000)
-                            continue
-
-                        # Kiểm tra xem có popup chúc mừng hoặc màn hình hoàn tất không
-                        quiz_done_check = False
-                        try:
-                            quiz_done_check = page.evaluate("""() => {
-                                const txt = (document.body ? document.body.innerText : '').toLowerCase();
-                                return txt.includes('congratulations') || txt.includes('welcome to higgsfield') || txt.includes("you're all set") || txt.includes('get started');
-                            }""")
-                        except: pass
-
-                        if quiz_done_check:
-                            print("Quiz: Phát hiện thông báo hoàn tất Quiz! Chuyển ngay sang trang Video để check Free Gen...")
-                            page.wait_for_timeout(1000)
-                            navigate_higgsfield(page, HIGGSFIELD_URL)
-                            page.wait_for_timeout(2000)
                             continue
 
                         quiz_elapsed = time.monotonic() - quiz_state.get("step_since", time.monotonic())
-                        if quiz_elapsed >= 20 and not quiz_state.get("reloaded_once"):
-                            quiz_state["reloaded_once"] = True
-                            print(f"Quiz: câu hỏi chưa chuyển sau {int(quiz_elapsed)}s; tự động chuyển sang trang Video để kiểm tra Free Gen...")
-                            navigate_higgsfield(page, HIGGSFIELD_URL)
-                            page.wait_for_timeout(2000)
-                            continue
-
                         if quiz_elapsed >= 45:
-                            print(f"Quiz: hết thời gian chờ ({int(quiz_elapsed)}s); chuyển thẳng sang trang Video để check Free Gen...")
-                            navigate_higgsfield(page, HIGGSFIELD_URL)
-                            page.wait_for_timeout(2000)
-                            continue
+                            set_watchdog_note("⚠️ Higgsfield: quiz chưa hoàn tất")
+                            print(f"Quiz: hết thời gian chờ ({int(quiz_elapsed)}s) khi vẫn đang ở bước onboarding.")
+                            return
                         continue
 
                     # 0.3 Xử lý form Passkey/FIDO2 (Windows Security popup)
@@ -2869,7 +3107,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                 page.wait_for_selector(email_selector, timeout=10000)
                                 email_field = page.locator(email_selector).first
                                 email_field.wait_for(state="visible", timeout=5000)
-                                email_field.fill(temp_email)
+                                type_like_human(email_field, temp_email, timeout=3000, delay=35)
                                 page.wait_for_timeout(500)
                                 print(f"Filled temp email: {temp_email}")
                                 
@@ -2896,7 +3134,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                         body_text = em.get("body", "") or ""
                                         otp_code = extract_otp_code(body_text)
                                         if otp_code:
-                                            print(f"OTP found: {otp_code}")
+                                            print("OTP found")
                                             break
                                         else:
                                             print(f"Email found but no OTP in body: {body_text[:100]}")
@@ -2953,8 +3191,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                         
                                         
                                         # Xóa email cũ và điền mới
-                                        email_field2.triple_click()
-                                        email_field2.fill(temp_email2)
+                                        type_like_human(email_field2, temp_email2, timeout=3000, delay=35)
                                         page.wait_for_timeout(500)
                                         
                                         # Click Tiếp theo
@@ -2975,7 +3212,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                                 body_text2 = em2.get("body", "") or ""
                                                 otp_code = extract_otp_code(body_text2)
                                                 if otp_code:
-                                                    print(f"OTP found on retry: {otp_code}")
+                                                    print("OTP found on retry")
                                                     break
                                                 else:
                                                     print(f"Email found but no OTP: {body_text2[:100]}")
@@ -2987,9 +3224,9 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                 if otp_code:
                                     # Điền mã OTP vào trang "Nhập mã của bạn"
                                     try:
-                                        fill_and_submit_otp(page, otp_code)
-                                        print(f"Submitted OTP code: {otp_code}")
-                                        page.wait_for_timeout(3000)
+                                        if fill_and_submit_otp(page, otp_code):
+                                            print("Submitted OTP code")
+                                            page.wait_for_timeout(3000)
                                     except Exception as e:
                                         print(f"Error filling OTP: {e}")
                                 else:
@@ -3036,12 +3273,8 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                     except Exception as e:
                         pass
 
-                    # 1. Nút "Trông rất được!" / "Looks good!"
-                    looks_good_btn = page.locator('#iLooksGood, input[value*="Trông rất được"], input[value*="Looks good"]')
-                    if looks_good_btn.count() > 0 and looks_good_btn.first.is_visible():
-                        looks_good_btn.first.click()
-                        print("Clicked 'Trông rất được!' (Looks good)")
-                        continue
+                    if stop_for_manual_step():
+                        return
                     # 1.5. Đóng popup Cookie nếu che mất giao diện
                     try:
                         cookie_btn = page.locator('button:has-text("Chấp nhận tất cả Cookies"), button:has-text("Accept all Cookies")').first
@@ -3065,17 +3298,17 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             return el && el.offsetParent !== null;
                         }""")
                         if email_el_exists:
-                            page.evaluate("""(email) => {
-                                const el = document.getElementById('i0116');
-                                el.focus();
-                                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                                setter.call(el, email);
-                                el.dispatchEvent(new Event('input', { bubbles: true }));
-                                el.dispatchEvent(new Event('change', { bubbles: true }));
-                                const btn = document.getElementById('idSIButton9');
-                                if (btn) btn.click();
-                            }""", ms_email)
-                            print("Filled email again via JS")
+                            email_input = page.locator('#i0116:visible').first
+                            type_like_human(email_input, ms_email, timeout=3000, delay=35)
+                            next_button = page.locator(
+                                '#idSIButton9:visible, button[data-testid="primaryButton"]:visible, '
+                                'button[type="submit"]:visible, input[type="submit"]:visible'
+                            )
+                            if next_button.count() > 0:
+                                next_button.first.click(timeout=3000)
+                            else:
+                                email_input.press("Enter")
+                            print("Filled email again by keyboard")
                             page.wait_for_timeout(3000)
                             continue
                     except Exception as e:
@@ -3092,28 +3325,20 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             return false;
                         }""")
                         if pwd_el_exists:
-                            page.evaluate("""(pwd) => {
-                                const sels = ['#i0118', 'input[name="passwd"]', 'input[type="password"]:not(.moveOffScreen)', '#passwordEntry'];
-                                let el = null;
-                                for (const s of sels) {
-                                    const found = document.querySelector(s);
-                                    if (found && found.offsetParent !== null) { el = found; break; }
-                                }
-                                if (!el) return;
-                                el.focus();
-                                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                                setter.call(el, pwd);
-                                el.dispatchEvent(new Event('input', { bubbles: true }));
-                                el.dispatchEvent(new Event('change', { bubbles: true }));
-                                // Click nút submit - thử cả kiểu cũ và mới
-                                const btn1 = document.getElementById('idSIButton9');
-                                if (btn1) { btn1.click(); return; }
-                                const btn2 = document.querySelector('button[data-testid="primaryButton"]');
-                                if (btn2) { btn2.click(); return; }
-                                const btn3 = document.querySelector('button[type="submit"], input[type="submit"]');
-                                if (btn3) btn3.click();
-                            }""", ms_password)
-                            print("Filled password again via JS")
+                            password_input = page.locator(
+                                '#i0118:visible, input[name="passwd"]:visible, '
+                                'input[type="password"]:not(.moveOffScreen):visible, #passwordEntry:visible'
+                            ).first
+                            type_like_human(password_input, ms_password, timeout=3000, delay=40)
+                            submit_button = page.locator(
+                                '#idSIButton9, button[data-testid="primaryButton"], '
+                                'button[type="submit"], input[type="submit"]'
+                            ).first
+                            if submit_button.count() > 0 and submit_button.is_enabled():
+                                submit_button.click(timeout=3000)
+                            else:
+                                password_input.press("Enter")
+                            print("Filled password again by keyboard")
                             page.wait_for_timeout(4000)
                             continue
                     except Exception as e:
@@ -3191,12 +3416,12 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                 try:
                     if page.url != HIGGSFIELD_URL and "genjutsu" not in page.url:
                         navigate_higgsfield(page, HIGGSFIELD_URL)
-                    login_state = wait_video_login_state(page)
+                    login_state = wait_video_login_state(page, timeout_ms=video_login_timeout_ms)
                     if login_state is not True:
                         page.reload(wait_until="domcontentloaded", timeout=30000)
-                        login_state = wait_video_login_state(page)
+                        login_state = wait_video_login_state(page, timeout_ms=video_login_timeout_ms)
                     if login_state is True:
-                        print("Đã đăng nhập: trang video không còn nút Login/Sign up.")
+                        print("Đã đăng nhập: trang video đã hiển thị menu tài khoản.")
                         free_gen_tag = check_free_gen_full_flow(page, profile_id, timeout_ms=15000, fast_first_step_ms=4000)
                         if free_gen_tag == "không free":
                             keep_open = False
@@ -3210,17 +3435,20 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
         except Exception as e:
             print(f"Auto signup FATAL err: {e}")
         finally:
-            if free_gen_tag == SEEDANCE_FREE_SECONDS_TAG:
+            if close_after_recovery_retries or free_gen_tag == SEEDANCE_FREE_SECONDS_TAG:
                 keep_open = False
-            elif signup_options.get("manual_open"):
+            elif needs_manual_login or signup_options.get("manual_open"):
                 keep_open = True
             else:
-                # Luồng tự động: luôn đóng Chrome khi gặp lỗi, timeout hoặc check xong
                 with _signup_lock:
                     keep_open = signup_options.get("keep_open", False)
 
             try:
-                if not keep_open or (free_gen_tag is None and not signup_options.get("manual_open")):
+                # A slow login/navigation path deliberately sets keep_open so
+                # the visible Chrome session can finish loading.  Do not stop
+                # Playwright merely because the automatic task has not yet
+                # reached the video page.
+                if not keep_open:
                     p.stop()
             except: pass
             try:
@@ -3317,7 +3545,10 @@ def reload_profile_tab(profile_id: str):
     p = manager.get_profile(profile_id)
     if not p:
         raise HTTPException(404, 'Not found')
-    port_file = Path(p.user_data_dir) / 'cdp_port.txt'
+    with running_lock:
+        runner = running_browsers.get(profile_id)
+        active_dir = getattr(runner, "profile_dir", p.user_data_dir)
+    port_file = Path(active_dir) / 'cdp_port.txt'
     if not port_file.exists():
         return {'ok': False, 'message': 'Chrome chua mo'}
     port = port_file.read_text().strip()
@@ -3327,7 +3558,7 @@ def reload_profile_tab(profile_id: str):
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
             try:
-                browser = pw.chromium.connect_over_cdp(f'http://localhost:{port}')
+                browser = connect_profile_browser(pw.chromium, f'http://localhost:{port}')
                 ctx = browser.contexts[0]
                 target_page = None
                 for page in ctx.pages:
@@ -3360,7 +3591,7 @@ def create_acc_br_endpoint(
 
     import time
     from pathlib import Path
-    from app.browser import is_running, launch_profile_with_fallback, prepare_chrome_136_profile
+    from app.browser import is_running, launch_profile_with_fallback, profile_runtime_dir
     from app.models import LaunchRequest
 
     # 1. Khởi động Chrome nếu chưa chạy
@@ -3381,7 +3612,7 @@ def create_acc_br_endpoint(
         time.sleep(2.0)
 
     # 2. Lấy CDP port
-    runtime_dir = profile.user_data_dir if engine == "cloakbrowser" else prepare_chrome_136_profile(profile.user_data_dir)
+    runtime_dir = profile_runtime_dir(profile, engine)
     target_dirs = [Path(runtime_dir), Path(profile.user_data_dir)]
 
     port = None
@@ -3414,7 +3645,7 @@ def create_acc_br_endpoint(
         pw = sync_playwright().start()
 
     try:
-        browser = pw.chromium.connect_over_cdp(f"http://localhost:{port}")
+        browser = connect_profile_browser(pw.chromium, f"http://localhost:{port}")
         context = browser.contexts[0]
 
         # Tìm tab đang ở Browserling hoặc dùng tab có sẵn

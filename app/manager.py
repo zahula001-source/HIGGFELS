@@ -6,7 +6,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 from typing import List, Dict
-from .models import Profile
+from .models import Profile, ProxyConfig
 from .fingerprint import generate_fingerprint
 
 BASE_DIR = Path(__file__).parent.parent
@@ -47,6 +47,20 @@ class ProfileManager:
                 encoding="utf-8"
             )
             tmp_file.replace(PROFILES_FILE)
+
+    def update_proxy(self, profile_id: str, proxy: ProxyConfig | None) -> bool:
+        with self._lock:
+            profile = self.get_profile(profile_id)
+            if profile is None:
+                return False
+            previous = profile.proxy
+            profile.proxy = proxy
+            try:
+                self._save()
+            except OSError:
+                profile.proxy = previous
+                raise
+            return True
 
     def update_notes(self, profile_id: str, notes: str) -> bool:
         """Cập nhật ghi chú/tag cho profile một cách nguyên tử, chống ghi đè đa luồng."""

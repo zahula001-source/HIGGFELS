@@ -4,10 +4,11 @@ import time
 import os
 import json
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
-from typing import Optional, List, Dict
-from pydantic import BaseModel
+from typing import Optional, List, Dict, Literal
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, HTTPException, Body, Request, Form
 from fastapi.responses import FileResponse, JSONResponse
 
@@ -146,6 +147,55 @@ def get_hma_countries(region: str = "europe"):
         return get_hma_country_history(region)
     except (OSError, ValueError) as error:
         raise HTTPException(500, "Không đọc được danh sách quốc gia HMA") from error
+
+
+@router.get("/api/surfshark/countries")
+def get_surfshark_countries(region: Literal["all", "europe", "asia"] = "all"):
+    from app.services.surfshark_vpn import surfshark_country_history
+
+    try:
+        return surfshark_country_history(region)
+    except FileNotFoundError as error:
+        raise HTTPException(404, "Thiếu surfshark_switcher.py trong thư mục SURFSHARK_TOOL_v2.") from error
+    except (OSError, SyntaxError, ValueError) as error:
+        raise HTTPException(500, "Không đọc được danh sách quốc gia Surfshark.") from error
+
+
+class SurfsharkConnection(BaseModel):
+    region: Literal["europe", "asia", "all"]
+    country: Optional[str] = Field(...)
+    expected_round: Optional[int] = Field(None, ge=1)
+
+
+def _surfshark_result(action, *args):
+    try:
+        return action(*args)
+    except FileNotFoundError as error:
+        raise HTTPException(404, "Thiếu bộ điều khiển trong thư mục SURFSHARK_TOOL_v2.") from error
+    except BlockingIOError as error:
+        raise HTTPException(409, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    except subprocess.TimeoutExpired as error:
+        raise HTTPException(504, "Quá thời gian chờ Surfshark phản hồi.") from error
+    except RuntimeError as error:
+        raise HTTPException(503, str(error)) from error
+    except OSError as error:
+        raise HTTPException(500, "Windows không chạy được bộ điều khiển Surfshark.") from error
+
+
+@router.get("/api/surfshark/status")
+def get_surfshark_status():
+    from app.services.surfshark_vpn import surfshark_status
+    return _surfshark_result(surfshark_status)
+
+
+@router.post("/api/surfshark/connection")
+def change_surfshark_connection(req: Request, settings: SurfsharkConnection):
+    from app.services.surfshark_vpn import set_surfshark_connection
+    if req.headers.get("origin") != str(req.base_url).rstrip("/"):
+        raise HTTPException(403, "Hãy điều khiển Surfshark từ thanh công cụ.")
+    return _surfshark_result(set_surfshark_connection, settings.region, settings.country, settings.expected_round)
 
 
 class TelegramConfigReq(BaseModel):

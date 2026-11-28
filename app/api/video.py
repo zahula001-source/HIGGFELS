@@ -14,10 +14,16 @@ from app.core.state import pw_lock, video_tasks, video_tasks_chat, check_video_t
 from app.core.config import BASE_DIR, STATIC_DIR, DATA_DIR, PROFILES_FILE
 from app.models import ProfileCreate, LaunchRequest, CheckVideoReq, CancelGenReq
 from app.manager import manager
-from app.browser import launch_profile_with_fallback, close_profile, is_running, list_running
-from app.browser_settings import browser_launch_options
+from app.browser import (
+    launch_profile_with_fallback, close_profile, is_running, list_running,
+    profile_debug_ports, profile_runtime_dir,
+)
+from app.browser_sessions import BROWSER_LABELS, browser_session_info
+from app.browser_settings import PROFILE_PROXY_REQUIRED, browser_launch_options
 
 router = APIRouter()
+_video_worker_lock = threading.Lock()
+_video_workers = {}
 
 class DeleteAccountDirectReq(BaseModel):
     profile_id: str
@@ -27,6 +33,73 @@ from app.services.video_check import run_check_video_automation
 from app.services.account import run_delete_account_automation
 
 import uuid
+
+def _check_video_profile_network(profile_id: str):
+    profile = manager.get_profile(profile_id)
+    if profile is None:
+        raise HTTPException(404, "Profile not found")
+    return profile
+
+
+def _start_video_worker(task_id, task, target, args, **kwargs):
+    profile_id = task["params"]["profile_id"]
+    is_check = task["params"].get("check_task")
+
+    def run_and_release(*worker_args, **worker_kwargs):
+        try:
+            target(*worker_args, **worker_kwargs)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            current = video_tasks.get(task_id)
+            if current and current["status"] in ("pending", "running"):
+                current.update(status="error", message="Tác vụ gặp lỗi trước khi hoàn tất.")
+        finally:
+            with _video_worker_lock:
+                _video_workers.pop(profile_id)
+                check_video_task_ids.discard(task_id)
+
+    worker = threading.Thread(target=run_and_release, args=args, kwargs=kwargs, daemon=True)
+    with _video_worker_lock:
+        if profile_id in _video_workers:
+            raise HTTPException(409, "Profile đang chạy Tạo Video hoặc Check. Vui lòng đợi tác vụ hiện tại kết thúc.")
+        _video_workers[profile_id] = task_id
+        previous_task = video_tasks.get(task_id)
+        video_tasks[task_id] = task
+        if is_check:
+            check_video_task_ids.add(task_id)
+        try:
+            worker.start()
+        except Exception:
+            _video_workers.pop(profile_id)
+            check_video_task_ids.discard(task_id)
+            if previous_task is None:
+                video_tasks.pop(task_id)
+            else:
+                video_tasks[task_id] = previous_task
+            raise
+
+
+def _preferred_check_engine(profile, requested_engine):
+    engines = ("cloakbrowser", "aliasmode")
+    if requested_engine not in engines or not profile.user_data_dir:
+        return requested_engine
+
+    previous_sessions = set()
+    for task in tuple(video_tasks.values()):
+        params = task.get("params") or {}
+        if params.get("profile_id") == profile.id and (task.get("status") == "success" or task.get("video_recheck")):
+            previous_sessions.add(params.get("browser_engine"))
+
+    choices = []
+    for engine in engines:
+        opened_at, signed_in = browser_session_info(profile_runtime_dir(profile, engine, prepare=False))
+        if opened_at and signed_in is None and engine in previous_sessions:
+            signed_in = True
+        if opened_at or signed_in is True:
+            priority = {True: 2, None: 1, False: 0}[signed_in]
+            choices.append((priority, opened_at, engine == requested_engine, engine))
+    return max(choices)[-1] if choices else requested_engine
 
 @router.post("/api/video/create")
 async def create_video(request: Request):
@@ -76,31 +149,9 @@ async def create_video(request: Request):
     processing_timeout = int(form.get("processing_timeout", 120))
     higgs_model = str(form.get("higgs_model", "vip")).strip().lower()
 
-    # Dọn dẹp các task cũ đã chết nhưng còn lưu status running/pending
-    now_ts = time.time()
-    running_pids = set(list_running().keys())
-    for tid, task in list(video_tasks.items()):
-        if isinstance(task, dict) and task.get("status") in ["running", "pending"]:
-            pid = task.get("params", {}).get("profile_id")
-            created_ts = task.get("created_at_ts", 0)
-            # Nếu task tạo > 15s mà Chrome không chạy -> task đã chết
-            if pid and not task.get("recheck_after_minutes") and (now_ts - created_ts > 15) and (pid not in running_pids or not is_running(pid)):
-                task["status"] = "error"
-                task["message"] = "Đã dừng (Chrome không còn mở)"
-                save_video_tasks_cache()
-            elif not pid and (now_ts - created_ts > 15):
-                task["status"] = "error"
-                task["message"] = "Đã dừng"
-                save_video_tasks_cache()
-
-    # Lấy danh sách các profile thực sự đang bận
-    used_profiles = set()
-    for task in video_tasks.values():
-        if task.get("status") in ["running", "pending"]:
-            pid = task.get("params", {}).get("profile_id")
-            if pid and (task.get("recheck_after_minutes") or pid in running_pids or is_running(pid)):
-                used_profiles.add(pid)
-    used_profiles.update(running_pids)
+    with _video_worker_lock:
+        used_profiles = set(_video_workers)
+    used_profiles.update(list_running())
 
     if not profile_id:
         # Tự động gán profile rảnh
@@ -114,6 +165,7 @@ async def create_video(request: Request):
         if profile_id in used_profiles:
             return JSONResponse(status_code=400, content={"message": "Profile này đang bận (đang mở hoặc đang tạo video khác). Vui lòng chọn profile khác!"})
 
+    _check_video_profile_network(profile_id)
     headless_bool = (is_headless.lower() == "true")
     task_id = uuid.uuid4().hex[:10]
     
@@ -148,8 +200,8 @@ async def create_video(request: Request):
 
     from datetime import datetime
     now_task_time = datetime.now().strftime("%H:%M:%S %d/%m")
-    video_tasks[task_id] = {
-        "status": "pending", 
+    task = {
+        "status": "pending",
         "message": "Đang chuẩn bị...",
         "created_at": now_task_time,
         "created_at_ts": time.time(),
@@ -175,40 +227,33 @@ async def create_video(request: Request):
             "higgs_model": higgs_model,
         }
     }
+    try:
+        _start_video_worker(
+            task_id, task, run_video_automation,
+            (task_id, prompt, saved_paths, profile_id, save_path, headless_bool,
+             enable_ext.lower() == "true", enable_ext_btn2.lower() == "true",
+             telegram_enabled.lower() == "true", telegram_token, telegram_chat_id, gen_mode, browser_engine, generate_ip),
+            generate_hma=generate_hma, hma_region=hma_region, higgs_model=higgs_model,
+        )
+    except HTTPException:
+        for path in saved_paths:
+            Path(path).unlink(missing_ok=True)
+        raise
     save_video_tasks_cache()
-    
-    # Cập nhật trạng thái profile sang Đang tạo video kèm giờ phút
-    if profile_id:
-        try:
-            from datetime import datetime
-            now_str = datetime.now().strftime("%H:%M %d/%m")
-            gen_note = f"Đang tạo video ({now_str})"
-            if hasattr(manager, "update_notes"):
-                manager.update_notes(profile_id, gen_note)
-            p_obj = manager.get_profile(profile_id)
-            if p_obj:
-                p_obj.notes = gen_note
-                manager._save()
-        except Exception as e:
-            print(f"Lỗi cập nhật profile note khi bắt đầu gen: {e}")
-
-    t = threading.Thread(
-        target=run_video_automation,
-        args=(task_id, prompt, saved_paths, profile_id, save_path, headless_bool, (enable_ext.lower() == "true"), (enable_ext_btn2.lower() == "true"), (telegram_enabled.lower() == "true"), telegram_token, telegram_chat_id, gen_mode, browser_engine, generate_ip),
-        kwargs={"generate_hma": generate_hma, "hma_region": hma_region, "higgs_model": higgs_model},
-        daemon=True,
-    )
-    t.start()
     
     return {"ok": True, "task_id": task_id, "profile_id": profile_id}
 
 
 @router.post("/api/video/check")
 def api_check_video(req: CheckVideoReq):
-    import uuid
-    import threading
-    params = {"profile_id": req.profile_id, "check_task": True, "higgs_model": req.higgs_model}
+    profile = _check_video_profile_network(req.profile_id)
     engine, is_headless = req.engine, req.is_headless
+    if not req.recheck_task_id:
+        engine = _preferred_check_engine(profile, engine)
+    params = {
+        "profile_id": req.profile_id, "check_task": True, "higgs_model": req.higgs_model,
+        "browser_engine": engine, "is_headless": is_headless,
+    }
     if req.recheck_task_id:
         source = video_tasks.get(req.recheck_task_id, {})
         source_params = source.get("params", {})
@@ -222,33 +267,23 @@ def api_check_video(req: CheckVideoReq):
             higgs_model=source_params.get("higgs_model", req.higgs_model),
             browser_engine=engine,
             is_headless=is_headless,
-            save_path=source_params.get("save_path", ""),
             recheck_task_id=req.recheck_task_id,
             recheck_again=source["recheck_after_minutes"] == 10,
         )
     task_id = str(uuid.uuid4())
-    video_tasks[task_id] = {
+    task = {
         "status": "pending",
-        "message": "Chuẩn bị kiểm tra video...",
+        "message": f"Chuẩn bị kiểm tra video bằng {BROWSER_LABELS.get(engine, 'Chrome')}...",
         "created_at_ts": time.time(),
         "params": params,
     }
     if req.recheck_task_id:
-        video_tasks[task_id]["video_recheck"] = source["video_recheck"]
-    check_video_task_ids.add(task_id)
-    def _run_and_cleanup(*args):
-        try:
-            run_check_video_automation(
-                *args,
-                cancel_first=req.cancel_first and not req.recheck_task_id,
-                engine=engine,
-                generate_ip=req.generate_ip and not req.recheck_task_id,
-                higgs_model=params["higgs_model"],
-            )
-        finally:
-            check_video_task_ids.discard(task_id)
-    t = threading.Thread(target=_run_and_cleanup, args=(task_id, req.profile_id, is_headless), daemon=True)
-    t.start()
+        task["video_recheck"] = source["video_recheck"]
+    _start_video_worker(
+        task_id, task, run_check_video_automation, (task_id, req.profile_id, is_headless),
+        cancel_first=req.cancel_first and not req.recheck_task_id, engine=engine,
+        generate_ip=req.generate_ip and not req.recheck_task_id, higgs_model=params["higgs_model"],
+    )
     return {"ok": True, "task_id": task_id}
 
 @router.post("/api/video/cancel_gen/{task_id}")
@@ -313,21 +348,25 @@ def retry_video(task_id: str):
         raise HTTPException(404, "Task not found")
     
     p = task["params"]
-    video_tasks[task_id]["status"] = "pending"
-    video_tasks[task_id]["message"] = "Đang thử lại..."
-    video_tasks[task_id].pop("force_stop", None)
+    _check_video_profile_network(p.get("profile_id"))
+    retry_task = {**task, "status": "pending", "message": "Đang thử lại..."}
+    retry_task.pop("force_stop", None)
+    retry_task.pop("browser_opened_at_ts", None)
+    retry_task.pop("browser_last_seen_ts", None)
     media_paths = list(p.get("media_paths", []))
     if not media_paths:
         if p.get("img1_path"): media_paths.append(p["img1_path"])
         if p.get("img2_path"): media_paths.append(p["img2_path"])
 
-    t = threading.Thread(
-        target=run_video_automation,
-        args=(task_id, p["prompt"], media_paths, p.get("profile_id"), p.get("save_path"), p.get("is_headless", False), p.get("enable_ext", False), p.get("enable_ext_btn2", False), p.get("tg_enabled", False), p.get("tg_token", ""), p.get("tg_chat_id", ""), p.get("gen_mode", "motion_transfer"), p.get("browser_engine", "chrome"), p.get("generate_ip", False)),
-        kwargs={"generate_hma": p.get("generate_hma", False), "hma_region": p.get("hma_region", "europe"), "higgs_model": p.get("higgs_model", "vip")},
-        daemon=True
+    _start_video_worker(
+        task_id, retry_task, run_video_automation,
+        (task_id, p["prompt"], media_paths, p.get("profile_id"), p.get("save_path"),
+         p.get("is_headless", False), p.get("enable_ext", False), p.get("enable_ext_btn2", False),
+         p.get("tg_enabled", False), p.get("tg_token", ""), p.get("tg_chat_id", ""),
+         p.get("gen_mode", "motion_transfer"), p.get("browser_engine", "chrome"), p.get("generate_ip", False)),
+        generate_hma=p.get("generate_hma", False), hma_region=p.get("hma_region", "europe"),
+        higgs_model=p.get("higgs_model", "vip"),
     )
-    t.start()
     return {"ok": True}
 
 @router.post("/api/video/stop/{task_id}")
@@ -342,55 +381,48 @@ def video_status(task_id: str):
     if not isinstance(task, dict):
         return {"status": "not_found"}
 
-    # Nếu Chrome biến mất trong khi tác vụ còn pending/running, không để
-    # giao diện giữ spinner vô thời hạn ở bất kỳ bước nào (mở trang/upload/check).
-    if task.get("status") in ("pending", "running") and not task.get("recheck_after_minutes"):
-        now_ts = time.time()
-        started_at = float(task.get("created_at_ts") or 0)
-        browser_opened_at = float(task.get("browser_opened_at_ts") or 0)
-        should_probe_browser = bool(browser_opened_at) or (started_at and now_ts - started_at >= 60)
-        if should_probe_browser:
-            profile_id = (task.get("params") or {}).get("profile_id")
-            profile = manager.get_profile(profile_id) if profile_id else None
-            runtime_dirs = []
-            if profile and profile.user_data_dir:
-                runtime_dirs.append(Path(profile.user_data_dir))
-            if profile_id:
-                runtime_dirs.append(Path(BASE_DIR) / "data" / "browsers" / f"chrome136_{profile_id}")
+    # The worker owns startup and login. Only check for a vanished browser
+    # once the worker has confirmed it is attached to a ready browser.
+    browser_opened_at = task.get("browser_opened_at_ts")
+    if task.get("status") == "running" and browser_opened_at and not task.get("recheck_after_minutes"):
+        from http.client import HTTPException as HTTPClientError
+        from urllib.request import urlopen
 
-            cdp_alive = False
-            for runtime_dir in runtime_dirs:
-                try:
-                    port_file = runtime_dir / "cdp_port.txt"
-                    if not port_file.exists():
-                        port_file = runtime_dir / "DevToolsActivePort"
-                    if not port_file.exists():
+        params = task.get("params") or {}
+        profile_id = params.get("profile_id")
+        profile = manager.get_profile(profile_id) if profile_id else None
+        engine = params.get("browser_engine")
+        engines = (engine,) if engine else ("cloakbrowser", "chrome", "aliasmode")
+        cdp_alive = False
+        if profile and profile.user_data_dir:
+            for active_engine in engines:
+                runtime_dir = profile_runtime_dir(profile, active_engine, prepare=False)
+                for port in profile_debug_ports(runtime_dir):
+                    try:
+                        with urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as response:
+                            cdp_alive = response.status == 200
+                    except (OSError, HTTPClientError):
                         continue
-                    port = port_file.read_text(encoding="utf-8").splitlines()[0].strip()
-                    if not port.isdigit():
-                        continue
-                    from urllib.request import urlopen
-                    with urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as response:
-                        cdp_alive = response.status == 200
                     if cdp_alive:
-                        task["browser_last_seen_ts"] = now_ts
                         break
-                except Exception:
-                    continue
+                if cdp_alive:
+                    break
 
-            if not cdp_alive:
-                last_seen_at = float(task.get("browser_last_seen_ts") or 0)
-                offline_since = last_seen_at or browser_opened_at or started_at
-                offline_grace = 15 if (last_seen_at or browser_opened_at) else 60
-            else:
-                offline_since = 0
-                offline_grace = 0
-
-            if not cdp_alive and offline_since and now_ts - offline_since >= offline_grace:
-                task["status"] = "error"
-                task["message"] = "Chrome tự đóng giữa chừng; tác vụ kết thúc. Bấm Tạo Video để thử lại."
-                task["force_stop"] = True
-                task["finished_at_ts"] = now_ts
+        # The worker may have finished or started replacing Chrome during the probe.
+        if (
+            video_tasks.get(task_id) is task
+            and task.get("status") == "running"
+            and task.get("browser_opened_at_ts") == browser_opened_at
+        ):
+            now_ts = time.time()
+            if cdp_alive:
+                task["browser_last_seen_ts"] = now_ts
+            elif now_ts - float(task.get("browser_last_seen_ts") or browser_opened_at) >= 15:
+                retry_action = "Check" if params.get("check_task") else "Tạo Video"
+                task.update(
+                    status="error", force_stop=True, finished_at_ts=now_ts,
+                    message=f"Chrome đã mất kết nối trong lúc chạy. Bấm {retry_action} để thử lại.",
+                )
                 if profile and str(profile.notes or "").lower().startswith("đang tạo video"):
                     manager.update_notes(profile_id, "")
                 save_video_tasks_cache()
@@ -455,7 +487,10 @@ def clear_stuck_tasks(payload: dict = Body(default=None)):
     cleared = []
     running_pids = set(list_running().keys())
     target_prof = (payload or {}).get("profile_id")
-    for tid, task in list(video_tasks.items()):
+    with _video_worker_lock:
+        active_task_ids = set(_video_workers.values())
+        tasks = [(tid, task) for tid, task in list(video_tasks.items()) if tid not in active_task_ids]
+    for tid, task in tasks:
         if isinstance(task, dict) and task.get("status") in ["running", "pending"]:
             pid = task.get("params", {}).get("profile_id")
             if target_prof and pid == target_prof:

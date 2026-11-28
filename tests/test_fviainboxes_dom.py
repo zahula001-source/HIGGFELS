@@ -118,6 +118,87 @@ def check_dom_clicks_ignore_overlay_and_read_latest_email(retry):
 
 
 class FviainboxesDomTests(unittest.TestCase):
+    def test_skips_stale_code_after_each_get_email_until_new_code(self):
+        html = """
+        <input id="username" name="username">
+        <button type="submit" id="get"><span>Get Email</span></button>
+        <div id="inbox"></div><div id="message"></div>
+        <script>
+        window.requests = 0;
+        const codes = ['111111', '111111', '825827'];
+        function fetchInbox() {
+          window.requests++;
+          const code = codes[Math.min(window.requests - 1, codes.length - 1)];
+          const row = document.createElement('li');
+          row.textContent = 'account-security-noreply Personal Microsoft account security code';
+          row.onclick = () => {
+            const iframe = document.createElement('iframe');
+            iframe.title = 'Email content';
+            iframe.srcdoc = '<table><tr><td id="i4">Security code: ' + code + '</td></tr></table>';
+            document.getElementById('message').replaceChildren(iframe);
+          };
+          document.getElementById('inbox').replaceChildren(row);
+        }
+        document.getElementById('get').onclick = fetchInbox;
+        </script>
+        """
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context()
+            context.route("**/*", lambda route: route.fulfill(
+                content_type="text/html; charset=utf-8",
+                body=html if "fviainboxes.com" in route.request.url else "<body>Other</body>",
+            ))
+            mailbox = context.new_page()
+            mailbox.goto("https://fviainboxes.com/")
+            try:
+                code = read_code_in_fviainboxes_tab(
+                    context, "sample@fviainboxes.com", timeout_ms=12000,
+                    exclude_codes={"111111"},
+                )
+                self.assertEqual(code, "825827")
+                self.assertEqual(mailbox.evaluate("window.requests"), 3)
+            finally:
+                browser.close()
+
+    def test_reads_selected_inline_message_without_matching_inbox_row(self):
+        sender = "account-security-noreply@accountprotection.microsoft.com"
+        fixtures = (
+            '<p>Security code: <strong>934621</strong></p>',
+            '<button aria-label="Copy security code">📋 934621</button>',
+        )
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                context = browser.new_context()
+                mailbox = context.new_page()
+                for message in fixtures:
+                    with self.subTest(message=message):
+                        html = f"""
+                            <input id="username" name="username">
+                            <button type="submit"><span>Get Email</span></button>
+                            <aside>Security code: 999999</aside>
+                            <div class="reading-pane">
+                                <h3>Personal Microsoft account security code</h3>
+                                <div><span>{sender}</span></div>
+                                {message}
+                            </div>
+                        """
+                        mailbox.route("https://fviainboxes.com/", lambda route: route.fulfill(
+                            content_type="text/html; charset=utf-8", body=html,
+                        ), times=1)
+                        mailbox.goto("https://fviainboxes.com/")
+                        self.assertEqual(read_code_in_fviainboxes_tab(
+                            context, "sample@fviainboxes.com", timeout_ms=1500,
+                        ), "934621")
+                        with self.assertRaises(TimeoutError):
+                            read_code_in_fviainboxes_tab(
+                                context, "sample@fviainboxes.com", timeout_ms=500,
+                                exclude_codes={"934621"},
+                            )
+            finally:
+                browser.close()
+
     def test_dom_clicks_ignore_overlay_and_read_latest_email(self):
         for retry in (False, True):
             with self.subTest(retry=retry):

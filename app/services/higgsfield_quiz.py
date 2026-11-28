@@ -48,15 +48,39 @@ _SNAPSHOT = r"""options => {
     const headings = [...document.querySelectorAll('h1, h2')].filter(visible);
     const heading = headings.find(el => /(?:how do you plan.*use higgsfield|what do you want.*(?:achieve with|try on) higgsfield)/i.test(norm(el.innerText)))
         || headings[0];
+    const claim = location.origin === 'https://higgsfield.ai' && /^\/quiz\/?$/.test(location.pathname)
+        && headings.some(el => /^claim\s+(?:your\s+)?username(?:\b|to get started)/i.test(norm(el.innerText)));
     let root = heading?.closest('[data-quiz-mobile-question="true"]');
     if (!root && heading) {
         root = heading.parentElement;
         while (root.parentElement && ![...root.querySelectorAll(answerSelector)].some(isAnswer)) root = root.parentElement;
     }
     root ||= document.body;
-    document.querySelectorAll('[data-hf-quiz-option], [data-hf-quiz-next]').forEach(el => {
-        el.removeAttribute('data-hf-quiz-option'); el.removeAttribute('data-hf-quiz-next');
+    document.querySelectorAll('[data-hf-quiz-option], [data-hf-quiz-next], [data-hf-quiz-consent]').forEach(el => {
+        el.removeAttribute('data-hf-quiz-option');
+        el.removeAttribute('data-hf-quiz-next');
+        el.removeAttribute('data-hf-quiz-consent');
     });
+    const checkboxSelector = 'input[type="checkbox"], [role="checkbox"][aria-checked]';
+    const agreement = text => /^i agree to the terms of use\b/i.test(norm(text));
+    const consent = claim ? [...document.querySelectorAll(checkboxSelector)].find(el => {
+        if (visible(el) && agreement(el.getAttribute('aria-label'))) return true;
+        const labels = [...(el.labels || []), el.closest('label')];
+        for (const id of (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)) {
+            labels.push(document.getElementById(id));
+        }
+        if (labels.some(label => visible(label) && agreement(label.innerText))) return true;
+        if (!visible(el)) return false;
+        for (let group = el.parentElement; group && group !== document.body; group = group.parentElement) {
+            const text = norm(group.innerText);
+            if (text.length > 350 || group.querySelectorAll(checkboxSelector).length > 1) break;
+            if (agreement(text)) return true;
+        }
+        return false;
+    }) : null;
+    if (consent && enabled(consent) && !consent.matches(':disabled')) consent.setAttribute('data-hf-quiz-consent', 'true');
+    const consentChecked = !!consent && (consent.checked === true || consent.getAttribute('aria-checked') === 'true');
+    const completed = !claim && headings.some(el => /^(?:congratulations[!.]?|you['’]re all set[!.]?)$/i.test(norm(el.innerText)));
     const found = [];
     for (const el of root.querySelectorAll(answerSelector)) {
         if (!isAnswer(el) || found.some(item => item.element.contains(el))) continue;
@@ -88,7 +112,8 @@ _SNAPSHOT = r"""options => {
     return {
         url:location.href,
         step:[location.href, norm(heading?.textContent), norm(progress?.innerText), found.map(item => item.text).sort().join('|')].join('\n'),
-        options:found.map(({element, ...item}) => item), next:!!next
+        options:found.map(({element, ...item}) => item), next:!!next,
+        claim, consentChecked, completed,
     };
 }"""
 
@@ -133,6 +158,22 @@ def handle_quiz_step(page, state=None, log=print):
             state["step"] = before["step"]
             state["step_since"] = time.monotonic()
             log(f"Quiz: đang xử lý {before['step'].splitlines()[1] or 'câu hỏi onboarding'}")
+        state["completed"] = before["completed"]
+        if before["completed"]:
+            return True
+        if before["claim"] and not before["consentChecked"]:
+            checkbox = page.locator('[data-hf-quiz-consent="true"]')
+            if not checkbox.count() or time.monotonic() - state.get("consent_attempt_at", 0) < 1.5:
+                return False
+            state["consent_attempt_at"] = time.monotonic()
+            checkbox.evaluate("""el => {
+                if (el.isConnected && !el.matches(':disabled') && el.getAttribute('aria-disabled') !== 'true'
+                    && !el.checked && el.getAttribute('aria-checked') !== 'true') el.click();
+            }""", timeout=900)
+            before = _snapshot(page)
+            if not before["consentChecked"]:
+                return False
+            log("Quiz: đã xác nhận ô 'I agree to the Terms of Use' được tích.")
         if not before["options"] and not before["next"] and time.monotonic() - state.get("last_wait_log", state["step_since"]) >= 10:
             log("Quiz: chưa nhận diện được lựa chọn/nút tiếp tục, đang chờ giao diện tải xong.")
             state["last_wait_log"] = time.monotonic()
@@ -182,7 +223,7 @@ def handle_quiz_step(page, state=None, log=print):
             current = _snapshot(page)
             if current["step"] != before["step"]:
                 return True
-            if not current["next"]:
+            if not current["next"] or (current["claim"] and not current["consentChecked"]):
                 return selected
             state["next_attempt_at"] = time.monotonic()
             try:

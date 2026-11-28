@@ -14,6 +14,7 @@ from app.core.state import pw_lock, video_tasks, video_tasks_chat, check_video_t
 from app.core.config import BASE_DIR, STATIC_DIR, DATA_DIR, PROFILES_FILE
 from app.models import ProfileCreate, LaunchRequest
 from app.manager import manager
+from app.downloads import connect_profile_browser
 from app.browser import launch_profile_with_fallback, close_profile, is_running, list_running
 from app.browser_settings import browser_launch_options
 
@@ -44,7 +45,7 @@ def run_delete_account_automation(task_id: str, profile_id: str):
             if port_file.exists():
                 try:
                     port = int(port_file.read_text().strip())
-                    browser = p.chromium.connect_over_cdp(f"http://localhost:{port}")
+                    browser = connect_profile_browser(p.chromium, f"http://localhost:{port}")
                     context = browser.contexts[0]
                     connected_via_cdp = True
                 except:

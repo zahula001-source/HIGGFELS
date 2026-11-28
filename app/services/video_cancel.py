@@ -6,6 +6,7 @@ from pathlib import Path
 
 from app.core.state import video_tasks
 from app.manager import manager
+from app.downloads import configure_browser_downloads, connect_profile_browser
 from app.browser_settings import browser_launch_options
 from app.services.higgsfield_login import read_free_gens
 
@@ -30,7 +31,7 @@ def run_cancel_gen_automation(profile_id: str, is_headless: bool, task_id: str):
                 latest_port = int(port_file.read_text().strip())
                 try:
                     with sync_playwright() as p:
-                        browser = p.chromium.connect_over_cdp(f"http://localhost:{latest_port}")
+                        browser = connect_profile_browser(p.chromium, f"http://localhost:{latest_port}")
                         context = browser.contexts[0]
                         _do_cancel(context, task_id)
                         connected = True
@@ -53,7 +54,7 @@ def run_cancel_gen_automation(profile_id: str, is_headless: bool, task_id: str):
                 if port_file.exists():
                     latest_port = int(port_file.read_text().strip())
                     with sync_playwright() as p:
-                        browser = p.chromium.connect_over_cdp(f"http://localhost:{latest_port}")
+                        browser = connect_profile_browser(p.chromium, f"http://localhost:{latest_port}")
                         context = browser.contexts[0]
                         _do_cancel(context, task_id)
                 else:
@@ -84,6 +85,7 @@ def run_cancel_gen_automation(profile_id: str, is_headless: bool, task_id: str):
                     args=args,
                     **b_opts
                 )
+                configure_browser_downloads(context)
                 try:
                     from app.extensions import install_account_badge
                     install_account_badge(context, profile.name)

@@ -4,8 +4,7 @@ from unittest.mock import Mock
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
 from app.services.browser_navigation import install_higgsfield_pricing_guard, navigate_higgsfield
-
-from app.services.higgsfield_login import has_seedance_free_seconds_offer
+from app.services.higgsfield_login import VIDEO_GET_STARTED, has_seedance_free_seconds_offer, video_login_state
 
 
 URL = 'https://higgsfield.ai/ai/video?model=genjutsu'
@@ -67,6 +66,28 @@ class NavigationTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.navigate()
         self.page.goto.assert_called_once()
+
+
+class VideoLoginStateTests(unittest.TestCase):
+    def test_waits_for_account_menu_instead_of_accepting_an_unfinished_header(self):
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.route("**/*", lambda route: route.fulfill(
+                    content_type="text/html", body='<header><nav></nav></header><main aria-busy="true"></main>',
+                ))
+                page.goto(URL)
+                self.assertIsNone(video_login_state(page))
+
+                page.set_content('<header><nav><button>Get started</button></nav></header>')
+                self.assertIs(video_login_state(page), False)
+                self.assertTrue(page.locator(VIDEO_GET_STARTED).is_visible())
+
+                page.set_content('<header><button aria-label="Account menu">Profile</button></header>')
+                self.assertIs(video_login_state(page), True)
+            finally:
+                browser.close()
 
 
 class SeedanceOfferTests(unittest.TestCase):

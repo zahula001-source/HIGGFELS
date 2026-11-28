@@ -8,6 +8,7 @@ import importlib.util
 import io
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from contextlib import redirect_stdout
@@ -32,6 +33,10 @@ class RecoveryLocator:
             return int("#iProofEmail" in self.selector or "#iSelectProofAction" in self.selector)
         if self.page.stage == "otp":
             return int("#iOttText" in self.selector or "#iVerifyCodeAction" in self.selector)
+        if self.page.stage == "rejected":
+            return int(any(text in self.selector for text in (
+                "#iOttText", "#iVerifyCodeError", "Use a different verification option",
+            )))
         return 0
 
     def nth(self, index):
@@ -44,6 +49,8 @@ class RecoveryLocator:
         return True
 
     def inner_text(self, **kwargs):
+        if self.page.stage == "rejected" and self.selector != "body":
+            return "That code didn't work. Check the code and try again."
         return "Verify your email - Send code" if self.page.stage == "proof" else "Enter code"
 
     def fill(self, value, **kwargs):
@@ -55,6 +62,8 @@ class RecoveryLocator:
         elif "#iVerifyCodeAction" in self.selector:
             self.page.stage = "done"
             self.page.url = VIDEO_URL
+        elif "Use a different verification option" in self.selector:
+            self.page.retry_events.append("choose verification")
 
     def filter(self, **kwargs):
         return self
@@ -67,6 +76,7 @@ class RecoveryPage:
         self.recover_otp = recover_otp
         self.frames = []
         self.filled = []
+        self.retry_events = []
 
     def is_closed(self):
         return False
@@ -78,6 +88,8 @@ class RecoveryPage:
         pass
 
     def wait_for_timeout(self, milliseconds):
+        if self.stage == "rejected" and 2500 <= milliseconds <= 6500:
+            self.retry_events.append("wait")
         if self.recover_otp and milliseconds == 800 and self.stage == "initial":
             self.stage = "proof"
             self.url = "https://account.live.com/proofs/Verify"
@@ -87,6 +99,10 @@ class RecoveryPage:
 
     def goto(self, url, **kwargs):
         self.url = url
+
+    def go_back(self, **kwargs):
+        self.retry_events.append("back")
+        self.stage = "proof"
 
     def reload(self, **kwargs):
         pass
@@ -124,6 +140,9 @@ class SignupBrowserCloseTests(unittest.TestCase):
         ):
             setattr(browser_module, name, Mock())
         browser_module.close_profile.return_value = {"status": "closed"}
+        browser_module.profile_runtime_dir = lambda profile, engine: profile.user_data_dir
+        browser_module.running_lock = threading.Lock()
+        browser_module.running_browsers = {}
         self.close_profile = browser_module.close_profile
         modules = patch.dict(sys.modules, {
             "app.manager": manager_module, "app.browser": browser_module,
@@ -375,6 +394,31 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.assertEqual(self.profile.notes, "seedance 2.5-60s")
         self.close_profile.assert_called_once_with(self.profile.id)
 
+    def test_waits_and_closes_manual_chrome_only_after_five_wrong_code_errors(self):
+        codes = ["111111", "222222", "333333", "444444", "555555"]
+        attempted = []
+
+        def read_code(*args, exclude_codes, **kwargs):
+            self.assertEqual(exclude_codes - {""}, set(attempted))
+            self.assertIs(kwargs["return_to"], self.page)
+            return codes[len(attempted)]
+
+        def auto_submit(page, code, first_visible):
+            self.close_profile.assert_not_called()
+            attempted.append(code)
+            page.stage = "rejected"
+            return False  # Segmented OTP can submit before the explicit click.
+
+        self.api.read_code_in_fviainboxes_tab.side_effect = read_code
+        self.api.fill_and_submit_otp = auto_submit
+        self.start_signup(keep_open=True, manual_open=True)
+        self.run_worker()
+
+        self.assertEqual(attempted, codes)
+        self.assertEqual(self.page.retry_events, ["wait", "wait", "choose verification", "wait", "back"] * 4 + ["wait"])
+        self.close_profile.assert_called_once_with(self.profile.id)
+        self.assertIn("mã sai quá 4 lần", self.profile.notes)
+
     def test_new_close_request_applies_to_already_running_signup(self):
         self.start_signup(keep_open=True)
         with redirect_stdout(self.output):
@@ -419,7 +463,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.assertEqual(self.profile.notes, "free gen 1 720p lite")
         self.close_profile.assert_called_once_with(self.profile.id)
 
-    def test_homepage_login_stall_is_reported_and_browser_is_kept_open(self):
+    def test_homepage_login_stall_retries_then_keeps_automatic_session_open(self):
         self.page.recover_otp = False
         self.page.evaluate = Mock(return_value="Login")
         self.api.wait_video_login_state.return_value = False
@@ -430,9 +474,10 @@ class SignupBrowserCloseTests(unittest.TestCase):
 
         self.assertEqual(self.profile.notes, "⚠️ Cần đăng nhập thủ công")
         self.manager._save.assert_called_once()
-        self.assertIn("Microsoft sign-in option did not appear", self.output.getvalue())
-        self.close_profile.assert_called_once_with(self.profile.id)
-        self.playwright.stop.assert_called_once()
+        self.assertIn("sau 5 lần thử", self.output.getvalue())
+        self.assertIn("trang có thể vẫn đang tải", self.output.getvalue())
+        self.close_profile.assert_not_called()
+        self.playwright.stop.assert_not_called()
 
     def test_manual_open_checks_both_models_when_gift_is_absent_and_keeps_chrome(self):
         self.page.recover_otp = False
@@ -621,11 +666,35 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.page.recover_otp = False
         self.api.wait_video_login_state.return_value = None
         self.profile.notes = 'existing tag'
+        continue_button = Mock()
+        continue_button.first = continue_button
+        continue_button.is_visible.return_value = True
+        original_locator = self.page.locator
+        self.page.locator = lambda selector: (
+            continue_button if selector == 'button:has-text("Continue with Microsoft"):visible'
+            else original_locator(selector)
+        )
+
         self.start_signup(keep_open=False)
         self.run_worker()
-        self.close_profile.assert_called_once_with(self.profile.id)
+
+        continue_button.click.assert_called_once()
+        self.assertEqual(self.profile.notes, "⚠️ Cần đăng nhập thủ công")
+        self.close_profile.assert_not_called()
         self.api.read_free_gens.assert_not_called()
         self.assertNotIn('sau khi hoàn tất cập nhật', self.output.getvalue())
+
+    def test_unfinished_video_stops_reloading_after_one_retry(self):
+        self.page.recover_otp = False
+        self.page.reload = Mock()
+        self.api.wait_video_login_state.side_effect = [True, None, None]
+        self.start_signup(keep_open=True, manual_open=True)
+        self.run_worker()
+
+        self.page.reload.assert_called_once_with(wait_until="domcontentloaded", timeout=30000)
+        self.assertIn("trang video chưa tải xong", self.profile.notes)
+        self.api.read_free_gens.assert_not_called()
+        self.close_profile.assert_not_called()
 
     def test_existing_quiz_is_handled_without_navigating_away(self):
         self.page.recover_otp = False
@@ -743,6 +812,7 @@ class ImmediateFreeGenReadTests(unittest.TestCase):
             def make_fill(idx):
                 def _fill(val, **kwargs):
                     filled_digits.append((idx, val))
+                    input_elements[idx].input_value.return_value = val
                 return _fill
             inp.fill = make_fill(i)
             inp.click = Mock()

@@ -8,6 +8,10 @@ import zipfile
 from pathlib import Path
 
 VERSION = "146.0.7680.177.5"
+PROFILE_PROXY_REQUIRED = (
+    "Đã dừng vì tác vụ tự động này chưa hỗ trợ proxy của profile. "
+    "Để dùng đúng proxy, tắt Auto LG và bấm Mở Chrome để thao tác thủ công."
+)
 BINARY = Path.home() / ".cloakbrowser" / ("chromium-" + VERSION) / "chrome.exe"
 CHROME_EXTENSION_BINARY = Path(__file__).resolve().parent.parent / "data" / "browser_bins" / "chrome-136" / "chrome-win64" / "chrome.exe"
 CHROME_EXTENSION_URL = "https://storage.googleapis.com/chrome-for-testing-public/136.0.7103.113/win64/chrome-win64.zip"
@@ -60,7 +64,7 @@ def network_mode(generate_ip=False):
     return ("vpn" if generate_ip else "direct") if algodata_disabled() else "algodata"
 
 
-def filter_proxy_extensions(paths, generate_ip=False):
+def filter_proxy_extensions(paths, generate_ip=False, profile_proxy=False):
     """Giữ các extension VPN cần thiết: Khi sinh IP (generate_ip), nạp cả 1ClickVPN và UrbanVPN để có thể tự động fallback."""
     proxy_off = algodata_disabled()
 
@@ -99,6 +103,8 @@ def filter_proxy_extensions(paths, generate_ip=False):
             or "urban-vpn" in str(manifest.get("homepage_url", "")).casefold()
         )
 
+        if profile_proxy and (is_oneclick or is_urban or "proxy" in permissions):
+            continue
         if is_oneclick or is_urban:
             vpn_name = "1clickvpn" if is_oneclick else "urbanvpn"
             if vpn_name in seen:
@@ -112,7 +118,7 @@ def filter_proxy_extensions(paths, generate_ip=False):
         allowed.append(str(resolved))
 
     # Đảm bảo khi generate_ip thì cả 2 extension 1ClickVPN và UrbanVPN đều có mặt để fallback
-    if generate_ip:
+    if generate_ip and not profile_proxy:
         if "1clickvpn" not in seen and oneclick_manifest.parent.is_dir():
             allowed.append(str(oneclick_manifest.parent.resolve()))
             seen.add("1clickvpn")
@@ -123,7 +129,7 @@ def filter_proxy_extensions(paths, generate_ip=False):
     return allowed
 
 
-def get_global_args(proxy=None, engine=None, generate_ip=False):
+def get_global_args(proxy=None, engine=None, generate_ip=False, profile_proxy=False):
     import json
     selected_engine = (engine or os.environ.get("HIGGSFIELD_BROWSER_ENGINE", "chrome")).lower()
     try:
@@ -131,7 +137,7 @@ def get_global_args(proxy=None, engine=None, generate_ip=False):
         if config_path.exists():
             cfg = json.loads(config_path.read_text(encoding="utf-8"))
             extra = []
-            if cfg.get("disable_algodata") and not generate_ip:
+            if cfg.get("disable_algodata") and not generate_ip and not profile_proxy:
                 extra.append("--no-proxy-server")
             if selected_engine != "cloakbrowser":
                 extra.append("--disable-features=DisableLoadExtensionCommandLineSwitch")
@@ -165,7 +171,7 @@ def get_global_args(proxy=None, engine=None, generate_ip=False):
     except:
         pass
     fallback = ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--enforce-webrtc-ip-permission-check"]
-    if algodata_disabled() and not generate_ip:
+    if algodata_disabled() and not generate_ip and not profile_proxy:
         fallback.append("--no-proxy-server")
     if selected_engine != "cloakbrowser":
         fallback.insert(0, "--disable-features=DisableLoadExtensionCommandLineSwitch")

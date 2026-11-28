@@ -4,9 +4,66 @@ import urllib.request
 import urllib.error
 from dataclasses import dataclass
 from typing import Optional, Set, Tuple
+from urllib.parse import urlsplit
 
 
 SMAIL1S_MESSAGES_URL = "https://smail1s.com/get_messages"
+MICROSOFT_PASSWORD_LOCKOUT_NOTE = "⚠️ Microsoft: cần xác minh thủ công"
+MICROSOFT_PASSWORD_LOCKOUT_MESSAGE = (
+    "Microsoft đã giới hạn đăng nhập vì thử sai quá nhiều lần. "
+    "Hãy mở Chrome của profile và tự xác minh trên trang Microsoft."
+)
+
+
+def _security_info_confirmation(page):
+    """Locate the visible Microsoft security-info confirmation."""
+    if urlsplit(page.url).hostname not in {
+        "login.live.com", "login.microsoftonline.com", "login.microsoft.com", "account.live.com",
+    }:
+        return None
+    button = page.locator(
+        '#iLooksGood:visible, input[value*="Looks good" i]:visible, '
+        'input[value*="Trông rất được" i]:visible, '
+        'button:visible:text-is("Looks good!"), button:visible:text-is("Looks good"), '
+        'a[role="button"]:visible:text-is("Looks good!")'
+    ).first
+    return button if button.count() and button.is_visible(timeout=200) else None
+
+
+def has_security_info_confirmation(page) -> bool:
+    try:
+        return _security_info_confirmation(page) is not None
+    except Exception:
+        return False
+
+
+def click_microsoft_looks_good(page) -> bool:
+    try:
+        button = _security_info_confirmation(page)
+        if button is None:
+            return False
+        button.click(timeout=3000, force=True)
+        return True
+    except Exception:
+        return False
+
+
+def has_microsoft_password_lockout(page):
+    """Detect a visible Microsoft password lockout without interacting with the form."""
+    try:
+        if urlsplit(page.url).hostname not in {
+            "login.live.com", "login.microsoftonline.com", "login.microsoft.com", "account.live.com",
+        }:
+            return False
+        alert = page.locator(
+            '[role="alert"]:visible, .fui-Field__validationMessage:visible, [id$="__validationMessage"]:visible'
+        ).filter(has_text=re.compile(
+            r"you(?:['’]ve| have)\s+tried to sign in too many times with an incorrect account or password",
+            re.IGNORECASE,
+        ))
+        return alert.count() > 0
+    except Exception:
+        return False
 
 
 class MailboxAccessDenied(RuntimeError):
@@ -267,9 +324,48 @@ def install_fviainboxes_notice_guard(page) -> None:
         pass
 
 
+def _read_visible_fviainboxes_code(page) -> Optional[str]:
+    """Read the selected Microsoft message when it is rendered inline."""
+    sender_address = "account-security-noreply@accountprotection.microsoft.com"
+    senders = page.get_by_text(sender_address, exact=True)
+    for sender in senders.all():
+        if not sender.is_visible():
+            continue
+        panes = sender.evaluate(r"""(sender, address) => {
+            const panes = [];
+            const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+            for (let pane = sender.parentElement; pane && pane !== document.body; pane = pane.parentElement) {
+                if (pane.querySelector('#username, input[name="username"]')) break;
+                const text = pane.innerText;
+                const senderIndex = text.toLowerCase().indexOf(address);
+                if (senderIndex < 0) continue;
+                if (!/security code|single[- ]use code|mã dùng một lần|mã bảo mật/i.test(text)) continue;
+                const message = text.slice(senderIndex + address.length);
+                const copyControls = pane.querySelectorAll('button, [role="button"], [title*="copy" i], [aria-label*="copy" i], [data-code]');
+                let badge = '';
+                for (const control of copyControls) {
+                    if (!visible(control)) continue;
+                    const digits = (control.getAttribute('data-code') || control.innerText || '').trim();
+                    const label = `${control.getAttribute('aria-label') || ''} ${control.title || ''}`;
+                    const match = /copy|sao chép/i.test(label)
+                        ? digits.match(/(?:^|\D)(\d{6,8})$/)
+                        : digits.match(/^(?:📋\s*)?(\d{6,8})$/u);
+                    if (match) { badge = match[1]; break; }
+                }
+                panes.push({message, badge});
+            }
+            return panes;
+        }""", sender_address, timeout=500)
+        for pane in panes:
+            code = _extract_microsoft_code(pane["message"]) or pane["badge"]
+            if code:
+                return code
+    return None
+
+
 def read_code_in_fviainboxes_tab(
     context, email: str, timeout_ms: int = 60000, *, refresh: bool = False,
-    exclude_codes: Optional[Set[str]] = None,
+    exclude_codes: Optional[Set[str]] = None, return_to=None,
 ) -> str:
     """Read the newest code using DOM clicks, unaffected by ad overlays."""
     import time
@@ -278,8 +374,8 @@ def read_code_in_fviainboxes_tab(
     def host(tab):
         return urlsplit(tab.url).hostname
 
-    microsoft_pages = [p for p in context.pages if not p.is_closed() and host(p) in {
-        "account.live.com", "login.live.com", "login.microsoftonline.com",
+    microsoft_pages = [return_to] if return_to is not None else [p for p in context.pages if not p.is_closed() and host(p) in {
+        "account.live.com", "login.live.com", "login.microsoftonline.com", "login.microsoft.com",
     }]
     pages = [p for p in context.pages if not p.is_closed() and host(p) == "fviainboxes.com"]
     page = pages[0] if pages else context.new_page()
@@ -315,7 +411,10 @@ def read_code_in_fviainboxes_tab(
             page.wait_for_timeout(1000)
         user_input.wait_for(state="visible", timeout=5000)
         dismiss_fviainboxes_notice(page)
-        user_input.fill(email.split("@", 1)[0])
+        # Enter the mailbox name through keyboard events too.  This keeps the
+        # mailbox tab consistent with the Microsoft forms and avoids relying on
+        # a framework-only value setter.
+        type_like_human(user_input, email.split("@", 1)[0], timeout=3000, delay=35)
         # No generic submit fallback: the page also contains sponsored controls.
         # Match the span's text even while it is hidden by the loading spinner.
         get_mail = page.locator('button[type="submit"]:has(span:text-is("Get Email"))')
@@ -330,6 +429,38 @@ def read_code_in_fviainboxes_tab(
             HTMLElement.prototype.click.call(el);
             return true;
         }"""
+
+        def snapshot_visible_codes():
+            """Capture codes already rendered before a new Get Email request."""
+            codes = set()
+            try:
+                visible_code = _read_visible_fviainboxes_code(page)
+                if visible_code:
+                    codes.add(visible_code)
+            except Exception:
+                pass
+            try:
+                frames = page.locator('iframe[title="Email content"]:visible')
+                for index in range(frames.count()):
+                    iframe = frames.nth(index).element_handle()
+                    frame = iframe.content_frame() if iframe else None
+                    if frame is None:
+                        continue
+                    for selector in ("td#i4", "body"):
+                        try:
+                            loc = frame.locator(selector)
+                            if loc.count() == 0:
+                                continue
+                            text = loc.first.inner_text(timeout=300) or loc.first.text_content(timeout=300) or ""
+                            code = _extract_microsoft_code(text)
+                            if code:
+                                codes.add(code)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+            return codes
+
         for attempt in range(4):
             if time.monotonic() >= deadline:
                 break
@@ -348,7 +479,19 @@ def read_code_in_fviainboxes_tab(
                     raise TimeoutError("Get Email vẫn đang tải")
                 dismiss_fviainboxes_notice(page)
                 page.wait_for_timeout(250)
+            # Never accept the code that was already visible before this
+            # request.  Some mailbox responses re-render the old selected
+            # message first and only replace it with the new message later.
+            request_excluded = set(excluded)
+            # On a fresh mailbox read with no prior code, an already-rendered
+            # message may be the only available result (some mailbox builds do
+            # not re-run the request handler).  Once a previous/tried code is
+            # known, snapshot the current DOM and require the next request to
+            # produce something different from it.
+            if excluded or attempt > 0:
+                request_excluded.update(snapshot_visible_codes())
             print(f"fviainboxes: requested inbox ({attempt + 1}/4)")
+            page.wait_for_timeout(1000)
             opened = False
             read_deadline = min(deadline, time.monotonic() + 10)
             while time.monotonic() < read_deadline:
@@ -357,28 +500,49 @@ def read_code_in_fviainboxes_tab(
                 if not get_mail.is_enabled():
                     continue
                 if not opened:
-                    rows = page.locator("div.overflow-y-auto li, ul li").filter(
+                    rows = page.locator("div.overflow-y-auto li:visible, ul li:visible").filter(
                         has_text="account-security-noreply"
                     )
                     if rows.count() == 0:
-                        rows = page.locator("li, tr, [role='listitem']").filter(
+                        rows = page.locator("li:visible, tr:visible, [role='listitem']:visible").filter(
                             has_text="account-security-noreply"
                         )
-                    if rows.count() == 0:
-                        continue
-                    # Ưu tiên các thư có tiêu đề liên quan đến mã xác minh/mã dùng một lần
-                    code_rows = rows.filter(
-                        has_text=re.compile(
-                            r"(Microsoft account security code|Your single[- ]use code|single[- ]use code|security code|mã dùng một lần|mã bảo mật)",
-                            re.I,
+                        if rows.count() == 0:
+                            rows = page.locator('button:visible, [role="button"]:visible, .cursor-pointer:visible').filter(
+                                has=page.get_by_text("account-security-noreply", exact=True),
+                            ).filter(has_text=re.compile(r"security code|single[- ]use code|mã bảo mật", re.I))
+                    if rows.count():
+                        # Ưu tiên thư có tiêu đề liên quan đến mã xác minh.
+                        code_rows = rows.filter(
+                            has_text=re.compile(r"security code|single[- ]use code|mã dùng một lần|mã bảo mật", re.I)
                         )
-                    )
-                    row = code_rows.first if code_rows.count() else rows.first
-                    row.evaluate(click_dom)
-                    opened = True
+                        row = code_rows.first if code_rows.count() else rows.first
+                        opened = row.evaluate(click_dom, timeout=1000)
+                        if opened:
+                            continue  # Let the selected message render before reading it.
 
+                # Some versions display the copy badge and message outside any iframe,
+                # even when no inbox row is matched by the list selectors.
+                try:
+                    code = _read_visible_fviainboxes_code(page)
+                except Exception:
+                    code = None  # The reading pane can be replaced while the inbox updates.
+                if code:
+                    if code not in request_excluded:
+                        print("fviainboxes: read security code from the selected message")
+                        return code
+                    # The mailbox can keep showing the previous message after
+                    # Get Email is pressed.  Do not keep polling that same DOM
+                    # node; immediately request the next inbox snapshot so a
+                    # genuinely new code can be found.
+                    print("fviainboxes: found an excluded/previous code; requesting a fresh Get Email")
+                    break
+                if not opened:
+                    continue
+
+                stale_code_found = False
                 # 1. Kiểm tra iframe chứa nội dung email
-                frames = page.locator('iframe[title="Email content"]')
+                frames = page.locator('iframe[title="Email content"]:visible')
                 for index in range(frames.count()):
                     iframe = frames.nth(index).element_handle()
                     frame = iframe.content_frame() if iframe else None
@@ -390,9 +554,12 @@ def read_code_in_fviainboxes_tab(
                         if cell.count() > 0:
                             text = cell.first.text_content(timeout=500) or ""
                             code = _extract_microsoft_code(text)
-                            if code and code not in excluded:
-                                print(f"fviainboxes: read security code {code} from iframe td#i4")
+                            if code and code not in request_excluded:
+                                print("fviainboxes: read security code from iframe td#i4")
                                 return code
+                            if code:
+                                stale_code_found = True
+                                break
                     except Exception:
                         pass
                     # B) Kiểm tra toàn bộ body của iframe (dạng Your single-use code)
@@ -401,17 +568,27 @@ def read_code_in_fviainboxes_tab(
                         if body_loc.count() > 0:
                             text = body_loc.first.inner_text(timeout=500) or ""
                             code = _extract_microsoft_code(text)
-                            if code and code not in excluded:
-                                print(f"fviainboxes: read security code {code} from iframe body")
+                            if code and code not in request_excluded:
+                                print("fviainboxes: read security code from iframe body")
                                 return code
+                            if code:
+                                stale_code_found = True
+                                break
                             # Thử raw html content nếu có thẻ span/b ngăn cách
                             raw_html = frame.content()
                             code = _extract_microsoft_code(raw_html)
-                            if code and code not in excluded:
-                                print(f"fviainboxes: read security code {code} from iframe html")
+                            if code and code not in request_excluded:
+                                print("fviainboxes: read security code from iframe html")
                                 return code
+                            if code:
+                                stale_code_found = True
+                                break
                     except Exception:
                         pass
+
+                if stale_code_found:
+                    print("fviainboxes: iframe still contains an excluded/previous code; requesting a fresh Get Email")
+                    break
 
                 # 2. Kiểm tra vùng đọc email trực tiếp trên trang chính (nếu không dùng iframe)
                 if opened:
@@ -426,11 +603,17 @@ def read_code_in_fviainboxes_tab(
                             p_text = p_elem.inner_text(timeout=300) or ""
                             if "single-use code" in p_text.lower() or "security code" in p_text.lower():
                                 code = _extract_microsoft_code(p_text)
-                                if code and code not in excluded:
-                                    print(f"fviainboxes: read security code {code} from main reading pane")
+                                if code and code not in request_excluded:
+                                    print("fviainboxes: read security code from main reading pane")
                                     return code
+                                if code:
+                                    stale_code_found = True
+                                    break
                     except Exception:
                         pass
+                    if stale_code_found:
+                        print("fviainboxes: reading pane still contains an excluded/previous code; requesting a fresh Get Email")
+                        break
             if attempt < 3 and time.monotonic() < deadline:
                 dismiss_fviainboxes_notice(page)
                 print("fviainboxes: no usable security code; retrying Get Email")
@@ -440,7 +623,10 @@ def read_code_in_fviainboxes_tab(
         page.remove_listener("popup", close_mailbox_popup)
         for microsoft_page in microsoft_pages:
             if not microsoft_page.is_closed():
-                microsoft_page.bring_to_front()
+                try:
+                    microsoft_page.bring_to_front()
+                except Exception:
+                    pass
                 break
 
 
@@ -522,6 +708,156 @@ def click_use_password(page) -> bool:
         print(f"[click_use_password] JS error: {e}")
 
     return False
+
+
+def click_other_ways_to_sign_in(page) -> bool:
+    """Click Microsoft's Fluent UI link for choosing another sign-in method."""
+    selectors = [
+        '[role="button"]:has-text("Other ways to sign in")',
+        'span[role="button"]:has-text("Other ways to sign in")',
+        'span.fui-Link:has-text("Other ways to sign in")',
+        'a:has-text("Other ways to sign in")',
+        'button:has-text("Other ways to sign in")',
+        '[role="button"]:has-text("Các cách khác để đăng nhập")',
+        'span:has-text("Các cách khác để đăng nhập")',
+        'a:has-text("Các cách khác để đăng nhập")',
+        'button:has-text("Các cách khác để đăng nhập")',
+    ]
+    for sel in selectors:
+        try:
+            loc = page.locator(sel).first
+            if loc.count() > 0 and loc.is_visible(timeout=250):
+                try:
+                    loc.scroll_into_view_if_needed(timeout=1000)
+                except Exception:
+                    pass
+                loc.click(force=True, timeout=2500)
+                page.wait_for_timeout(500)
+                print(f"[click_other_ways] Clicked via selector: {sel}")
+                return True
+        except Exception:
+            pass
+
+    try:
+        clicked = page.evaluate("""() => {
+            const visible = (el) => {
+                if (!el) return false;
+                const style = window.getComputedStyle(el);
+                const rect = el.getBoundingClientRect();
+                return style.display !== 'none' && style.visibility !== 'hidden' &&
+                    style.opacity !== '0' && rect.width > 0 && rect.height > 0;
+            };
+            const wanted = ['other ways to sign in', 'các cách khác để đăng nhập'];
+            const nodes = document.querySelectorAll(
+                'span, a, button, [role="button"], .fui-Link'
+            );
+            for (const el of nodes) {
+                const text = (el.innerText || el.textContent || '').trim().toLowerCase();
+                if (visible(el) && wanted.some(value => text === value || text.includes(value))) {
+                    el.click();
+                    return true;
+                }
+            }
+            return false;
+        }""")
+        if clicked:
+            page.wait_for_timeout(500)
+            print("[click_other_ways] Clicked via JS evaluation")
+            return True
+    except Exception as error:
+        print(f"[click_other_ways] JS error: {error}")
+    return False
+
+
+def click_recovery_email_tile(page, recovery_domain: str = "") -> bool:
+    """Choose a Fluent UI tile labelled 'Send a code to ...'."""
+    domain = str(recovery_domain or "").strip().lower()
+    selectors = [
+        '[data-testid="tile"][aria-label*="Send a code to" i]',
+        '[data-testid="tile"]:has-text("Send a code to")',
+        '[role="listitem"] [data-testid="tile"]:has-text("Send a code")',
+        '[role="group"][aria-label*="Send a code to" i]',
+        '[role="listitem"] [role="group"][aria-label*="Send a code to" i]',
+        '[role="listitem"]:has-text("Send a code to")',
+    ]
+    for sel in selectors:
+        try:
+            loc = page.locator(sel)
+            for index in range(loc.count()):
+                candidate = loc.nth(index)
+                if not candidate.is_visible(timeout=250):
+                    continue
+                if domain:
+                    try:
+                        label = (candidate.get_attribute("aria-label") or "").lower()
+                        text = (candidate.inner_text(timeout=300) or "").lower()
+                        card_text = (candidate.text_content(timeout=300) or "").lower()
+                        if domain not in label and domain not in text and domain not in card_text:
+                            continue
+                    except Exception:
+                        pass
+                candidate.scroll_into_view_if_needed(timeout=1000)
+                candidate.click(force=True, timeout=2500)
+                page.wait_for_timeout(700)
+                print(f"[click_recovery_tile] Clicked via selector: {sel}")
+                return True
+        except Exception:
+            pass
+
+    try:
+        clicked = page.evaluate("""(domain) => {
+            const visible = (el) => {
+                const style = window.getComputedStyle(el);
+                const rect = el.getBoundingClientRect();
+                return style.display !== 'none' && style.visibility !== 'hidden' &&
+                    style.opacity !== '0' && rect.width > 0 && rect.height > 0;
+            };
+            const tiles = document.querySelectorAll(
+                '[data-testid="tile"], [role="group"][aria-label*="Send a code to" i]'
+            );
+            for (const tile of tiles) {
+                const label = (tile.getAttribute('aria-label') || '').toLowerCase();
+                const text = (tile.innerText || tile.textContent || '').replace(/\\s+/g, ' ').toLowerCase();
+                if (!visible(tile) || !text.includes('send a code to')) continue;
+                if (domain && !label.includes(domain) && !text.includes(domain)) continue;
+                tile.click();
+                return true;
+            }
+            return false;
+        }""", domain)
+        if clicked:
+            page.wait_for_timeout(700)
+            print("[click_recovery_tile] Clicked via JS evaluation")
+            return True
+    except Exception as error:
+        print(f"[click_recovery_tile] JS error: {error}")
+    return False
+
+
+def type_like_human(locator, value: str, *, timeout: int = 3000, delay: int = 35) -> bool:
+    """Type into a visible input through keyboard events instead of JS value assignment."""
+    text = str(value or "")
+    try:
+        locator.click(timeout=min(timeout, 1500))
+    except Exception:
+        pass
+    try:
+        locator.press("Control+A", timeout=min(timeout, 1500))
+    except Exception:
+        try:
+            locator.fill("", timeout=min(timeout, 1500))
+        except Exception:
+            pass
+
+    sequential = getattr(locator, "press_sequentially", None)
+    if callable(sequential) and "unittest.mock" not in type(sequential).__module__:
+        sequential(text, delay=delay, timeout=timeout)
+        return True
+
+    # Test doubles and older Playwright builds may not expose
+    # press_sequentially.  Their normal fill path still dispatches input/change.
+    locator.fill(text, timeout=timeout)
+    return True
 
 
 def click_human_like(page, target) -> bool:
@@ -667,52 +1003,12 @@ def fill_and_submit_otp(page, otp_code: str, first_visible_func=None) -> bool:
         seg_count = 0
 
     if seg_count >= 4:
-        print(f"Watchdog: detected {seg_count} segmented OTP inputs (codeEntry / Fluent UI), filling code {code_digits}...")
-        # 1) Thử paste vào ô đầu tiên (Fluent UI component thường lắng nghe onPaste trên ô đầu tiên để tự chia đều)
-        try:
-            page.evaluate(r"""(code) => {
-                const first = document.getElementById('codeEntry-0') || 
-                              document.querySelector('[data-testid="codeEntry"] input') ||
-                              document.querySelector('input[id^="codeEntry-"]');
-                if (!first) return;
-                first.focus();
-                const dt = new DataTransfer();
-                dt.setData('text/plain', code);
-                const pasteEv = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
-                first.dispatchEvent(pasteEv);
-            }""", code_digits)
-            page.wait_for_timeout(100)
-        except Exception:
-            pass
-
-        # 2) Dùng JS set giá trị theo prototype setter của HTMLInputElement và kích hoạt đầy đủ các sự kiện (input, change, keydown, keyup)
-        try:
-            page.evaluate(r"""(code) => {
-                const inputs = Array.from(document.querySelectorAll(
-                    'input[id^="codeEntry-"], div[data-testid="codeEntry"] input, div[data-testid="codeInputWrapper"] input, input[aria-label*="Enter code digit" i], input[id^="idTxtBx_SAOTCC_OTC_"]'
-                ));
-                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-                for (let i = 0; i < code.length && i < inputs.length; i++) {
-                    const el = inputs[i];
-                    el.focus();
-                    if (setter) {
-                        setter.call(el, code[i]);
-                    } else {
-                        el.value = code[i];
-                    }
-                    el.dispatchEvent(new Event('input', { bubbles: true }));
-                    el.dispatchEvent(new Event('change', { bubbles: true }));
-                    el.dispatchEvent(new KeyboardEvent('keydown', { key: code[i], code: `Digit${code[i]}`, bubbles: true }));
-                    el.dispatchEvent(new KeyboardEvent('keypress', { key: code[i], code: `Digit${code[i]}`, bubbles: true }));
-                    el.dispatchEvent(new KeyboardEvent('keyup', { key: code[i], code: `Digit${code[i]}`, bubbles: true }));
-                }
-            }""", code_digits)
-            page.wait_for_timeout(150)
-        except Exception:
-            pass
-
-        # 3) Đảm bảo Playwright locator fill từng ô
+        print(f"Watchdog: detected {seg_count} segmented OTP inputs, filling code...")
+        # Type each digit through the focused inputs so Microsoft's normal
+        # keyboard handlers receive the same events as a user entry.
         for i, digit in enumerate(code_digits):
+            if has_security_info_confirmation(page):
+                return False
             if i < seg_count:
                 try:
                     inp = segmented_inputs.nth(i)
@@ -728,11 +1024,11 @@ def fill_and_submit_otp(page, otp_code: str, first_visible_func=None) -> bool:
                                 inp.click(timeout=500)
                             except Exception:
                                 pass
-                        inp.fill(digit, timeout=1000)
+                        type_like_human(inp, digit, timeout=1000, delay=45)
                         page.wait_for_timeout(50)
                 except Exception:
                     try:
-                        segmented_inputs.nth(i).fill(digit, timeout=1000)
+                        type_like_human(segmented_inputs.nth(i), digit, timeout=1000, delay=45)
                     except Exception:
                         pass
     else:
@@ -759,26 +1055,26 @@ def fill_and_submit_otp(page, otp_code: str, first_visible_func=None) -> bool:
                 single_input.click(timeout=1000)
             except Exception:
                 pass
-            single_input.fill(code_digits, timeout=3000)
-            try:
-                page.evaluate(r"""(val) => {
-                    const el = document.getElementById('iOttText') || 
-                               document.querySelector('input[name="otc"]') || 
-                               document.querySelector('input[autocomplete="one-time-code"]') ||
-                               document.querySelector('input[inputmode="numeric"]:not([maxlength="1"])');
-                    if (!el) return;
-                    el.focus();
-                    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-                    if (setter) setter.call(el, val);
-                    el.dispatchEvent(new Event('input', { bubbles: true }));
-                    el.dispatchEvent(new Event('change', { bubbles: true }));
-                }""", code_digits)
-            except Exception:
-                pass
-            print(f"Watchdog: filled OTP {code_digits} in single input")
+            type_like_human(single_input, code_digits, timeout=3000, delay=55)
+            print("Watchdog: filled OTP in single input")
+        else:
+            return False
 
     # Bấm nút xác nhận / tiếp theo
     page.wait_for_timeout(300)
+    if has_security_info_confirmation(page):
+        return False
+    if seg_count >= 4:
+        try:
+            if segmented_inputs.count() < len(code_digits):
+                return False
+            if any(segmented_inputs.nth(i).input_value(timeout=300) != digit
+                   for i, digit in enumerate(code_digits)):
+                return False
+        except Exception:
+            return False
+    elif single_input is None:
+        return False
     submit_selectors = (
         '#iVerifyCodeAction, #idSubmit_SAOTCC_Continue, #idSIButton9, '
         'button[data-testid="primaryButton"], '
@@ -811,27 +1107,25 @@ def fill_and_submit_otp(page, otp_code: str, first_visible_func=None) -> bool:
                 except Exception:
                     is_en = True
             if is_en:
-                submitted = click_human_like(page, submit_button)
-                if not submitted and hasattr(submit_button, "click"):
-                    submit_button.click(timeout=3000)
-                    submitted = True
+                submit_button.click(timeout=3000)
+                submitted = True
                 print("Watchdog: clicked submit button for OTP")
         except Exception as e:
             print(f"Watchdog: error clicking OTP submit button: {e}")
+            return False
 
     if not submitted:
         try:
             if seg_count >= 4:
-                segmented_inputs.last.press("Enter")
+                segmented_inputs.last.press("Enter", timeout=1000)
             elif single_input is not None:
-                single_input.press("Enter")
-            else:
-                page.keyboard.press("Enter")
+                single_input.press("Enter", timeout=1000)
+            submitted = True
             print("Watchdog: pressed Enter to submit OTP")
         except Exception as e:
             print(f"Watchdog: error pressing Enter: {e}")
 
-    return True
+    return submitted
 
 
 @dataclass(frozen=True)

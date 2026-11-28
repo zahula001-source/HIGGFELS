@@ -1,3 +1,4 @@
+from app.downloads import configure_browser_downloads, connect_profile_browser, downloads_folder, save_video_file
 from app.services.video_history import confirm_generation, get_recheck_video, refresh_video_history, schedule_video_recheck, set_status_zoom_80
 import asyncio
 import threading
@@ -15,53 +16,61 @@ from app.core.state import pw_lock, video_tasks, video_tasks_chat, check_video_t
 from app.core.config import BASE_DIR, STATIC_DIR, DATA_DIR, PROFILES_FILE
 from app.models import ProfileCreate, LaunchRequest
 from app.manager import manager
-from app.browser import launch_profile_with_fallback, close_profile, is_running, list_running
+from app.browser import launch_profile_with_fallback, close_profile, is_running, list_running, profile_debug_ports
+from app.browser_sessions import BROWSER_LABELS, record_browser_open, record_higgsfield_login
 from app.browser_settings import browser_launch_options
-from app.services.browser_navigation import install_vpn_welcome_guard
+from app.services.browser_navigation import install_vpn_welcome_guard, navigate_higgsfield
 from app.services.higgsfield_popups import install_upgrade_plan_guard
-from app.services.higgsfield_login import read_free_gens
+from app.services.higgsfield_login import open_video_login_state, read_free_gens
 
 def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool = False, _already_tried_login: bool = False, cancel_first: bool = False, engine: str = "chrome", generate_ip: bool = False, higgs_model: str = "vip"):
-    from playwright.sync_api import sync_playwright
     import time, os
     from pathlib import Path
     
     # Giữ metadata của task (đặc biệt profile_id) để nút Cancel + gen có thể
     # tìm đúng task kể cả khi giao diện bị khôi phục lại.
+    browser_label = BROWSER_LABELS.get(engine, "Chrome")
     video_tasks[task_id] = {
         **video_tasks.get(task_id, {}),
         "status": "running",
-        "message": "Đang mở trình duyệt để kiểm tra...",
-        "params": {**video_tasks.get(task_id, {}).get("params", {}), "profile_id": profile_id, "check_task": True},
+        "message": f"Đang mở {browser_label} để kiểm tra...",
+        "params": {
+            **video_tasks.get(task_id, {}).get("params", {}),
+            "profile_id": profile_id, "check_task": True, "browser_engine": engine,
+            "is_headless": is_headless,
+        },
     }
+    video_tasks[task_id].pop("browser_opened_at_ts", None)
+    video_tasks[task_id].pop("browser_last_seen_ts", None)
     profile = manager.get_profile(profile_id)
     if not profile:
         video_tasks[task_id].update(status="error", message="Profile not found")
         return
         
+    p = context = None
+    connected_via_cdp = False
     try:
+        from playwright.sync_api import sync_playwright
+
         with pw_lock:
             p = sync_playwright().start()
         if True:
             # Nếu chrome đang mở, ưu tiên dùng chrome đó
-            from app.browser import prepare_chrome_136_profile
+            from app.browser import profile_runtime_dir
             from app.browser import ensure_profile_network_mode
-            ensure_profile_network_mode(profile, generate_ip=generate_ip, engine=engine)
-            runtime_dir = profile.user_data_dir if engine == "cloakbrowser" else prepare_chrome_136_profile(profile.user_data_dir)
-            port_file = Path(runtime_dir) / "cdp_port.txt"
-            context = None
-            connected_via_cdp = False
+            ensure_profile_network_mode(profile, generate_ip=generate_ip, engine=engine, keep_other_engine=True)
+            runtime_dir = profile_runtime_dir(profile, engine)
             browser_was_already_open = False
-            if port_file.exists():
+            for port in profile_debug_ports(runtime_dir):
                 try:
-                    port = int(port_file.read_text().strip())
-                    browser = p.chromium.connect_over_cdp(f"http://localhost:{port}")
-                    print(f"Đã kết nối vào Chrome đang mở của profile {profile.name} qua CDP port {port}")
+                    browser = connect_profile_browser(p.chromium, f"http://127.0.0.1:{port}", timeout=3000)
                     context = browser.contexts[0]
                     connected_via_cdp = True
                     browser_was_already_open = True
-                except Exception as e:
-                    pass
+                    print(f"Check Video: đã kết nối Chrome đang mở ({engine})", flush=True)
+                    break
+                except Exception:
+                    continue
             
             if not context:
                 args = [
@@ -72,6 +81,8 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                     "--lang=vi-VN",
                     "--accept-lang=vi-VN,vi",
                 ]
+                # AliasMode can crash during startup when given saved device
+                # overrides. Open the same persistent profile with its defaults.
                 if engine == "cloakbrowser":
                     args.append("--fingerprint=" + str(profile.fingerprint.get("random_id", 123456)))
                 
@@ -129,9 +140,14 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                     if engine == "cloakbrowser":
                         from app.browser_settings import BINARY
                         b_opts = {"executable_path": str(BINARY)}
+                    elif engine == "aliasmode":
+                        from app.aliasmode import ensure_binary
+                        b_opts = {"executable_path": str(ensure_binary())}
                     else:
                         b_opts = browser_launch_options()
-                except:
+                except Exception:
+                    if engine == "aliasmode":
+                        raise
                     b_opts = {}
 
                 args.append("--remote-debugging-port=0")
@@ -144,17 +160,19 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                     if cdp_file.exists(): cdp_file.unlink()
                 except: pass
                 
+                print(f"Check Video: đang mở Chrome ({engine})", flush=True)
                 context = p.chromium.launch_persistent_context(
                     runtime_dir,
                     headless=False,
+                    timeout=30000,
                     proxy=algo_proxy,
                     channel="chrome" if not b_opts else None,
                     ignore_default_args=ignore_args,
                     args=args,
-                    accept_downloads=True,
-                    downloads_path=str(Path.home() / "Downloads"),
                     **b_opts
                 )
+                record_browser_open(runtime_dir)
+                configure_browser_downloads(context)
                 try:
                     from app.extensions import install_account_badge
                     install_account_badge(context, profile.name)
@@ -187,6 +205,8 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                         time.sleep(0.5)
                 except: pass
             
+            video_tasks[task_id]["browser_opened_at_ts"] = time.time()
+            print(f"Check Video: Chrome đã sẵn sàng ({engine})", flush=True)
             install_vpn_welcome_guard(context)
             install_upgrade_plan_guard(context)
 
@@ -248,11 +268,12 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
             p_prof = profile or manager.get_profile(profile_id)
             is_lite = (higgs_model and "lite" in str(higgs_model).lower()) or (p_prof and getattr(p_prof, "notes", None) and "lite" in str(p_prof.notes).lower())
             check_model_url = "https://higgsfield.ai/ai/video?model=genjutsu-lite" if is_lite else "https://higgsfield.ai/ai/video?model=genjutsu"
-            video_tasks[task_id]["message"] = f"Đang vào trang {'Genjutsu-lite' if is_lite else 'Genjutsu'}..."
-            page.goto(check_model_url, timeout=60000)
+            video_tasks[task_id]["message"] = f"Đang vào trang {'Genjutsu-lite' if is_lite else 'Genjutsu'} bằng {browser_label}..."
+            navigate_higgsfield(page, check_model_url, attempts=2)
             
             # Wait a bit
             page.wait_for_timeout(5000)
+            record_higgsfield_login(runtime_dir, open_video_login_state([page]))
             
             # CHECK CHƯA LOGIN -> GỌI AUTO LOGIN
             is_not_logged_in = False
@@ -270,13 +291,15 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                     video_tasks[task_id]["message"] = "❌ Đã thử Auto Login nhưng vẫn chưa đăng nhập được!"
                     try: context.close()
                     except: pass
-                    with pw_lock: p.stop()
                     return
 
                 video_tasks[task_id]["message"] = "Chưa login, đang tự động đăng nhập..."
+                video_tasks[task_id].pop("browser_opened_at_ts", None)
+                video_tasks[task_id].pop("browser_last_seen_ts", None)
                 try: context.close()
                 except: pass
                 with pw_lock: p.stop()
+                p = None
                 
                 import requests as _req
                 try:
@@ -368,13 +391,12 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
             while True:
                 try:
                     # Kiểm tra cờ dừng
-                    if video_tasks.get(task_id, {}).get("force_stop"):
-                        video_tasks[task_id]["status"] = "error"
-                        video_tasks[task_id]["message"] = "🛑 Đã dừng theo yêu cầu!"
+                    task = video_tasks[task_id]
+                    if task.get("force_stop"):
+                        if task["status"] != "error":
+                            task.update(status="error", message="🛑 Đã dừng theo yêu cầu!")
                         try: context.close()
                         except: pass
-                        with pw_lock:
-                            p.stop()
                         return
                     if video_tasks.get(task_id, {}).get("cancel_and_gen_requested"):
                         print(f"--- Task {task_id} (Check) nhận lệnh Cancel + Gen. Thực thi thao tác...")
@@ -394,6 +416,8 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                             resume_url = page.url
                             if video_tasks[task_id].pop("restart_browser_before_cancel", True):
                                 video_tasks[task_id]["message"] = "Đang đóng Chrome trước khi đổi IP..."
+                                video_tasks[task_id].pop("browser_opened_at_ts", None)
+                                video_tasks[task_id].pop("browser_last_seen_ts", None)
                                 old_context = context
                                 if connected_via_cdp:
                                     old_context.browser.new_browser_cdp_session().send("Browser.close")
@@ -415,6 +439,7 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                                     engine=engine, generate_ip=True,
                                     reuse_existing=False,
                                 )
+                                video_tasks[task_id]["browser_opened_at_ts"] = time.time()
                                 page = context.pages[0] if context.pages else context.new_page()
                             else:
                                 video_tasks[task_id]["message"] = "Chrome vừa mở xong, đang đổi IP mới..."
@@ -656,8 +681,6 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                             break
                         if recheck_deadline is not None and time.monotonic() >= recheck_deadline:
                             schedule_video_recheck(context, profile_id, video_tasks[task_id], 5)
-                            with pw_lock:
-                                p.stop()
                             return
                         video_tasks[task_id]["message"] = "⏳ Đang chờ video vừa tạo xuất hiện trong History…"
                         page.wait_for_timeout(2000)
@@ -677,7 +700,7 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                         let grid = document.getElementById('assets-grid');
                         if(grid) {
                             let completed = grid.querySelector('[data-job-status="completed"] video');
-                            if(completed && completed.src && completed.src.includes('http')) return 'done';
+                            if (completed && (completed.currentSrc || completed.src || completed.querySelector('source[src]')?.src)) return 'done';
                         }
                         return 'unknown';
                     }""")
@@ -774,8 +797,9 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                         continue
                     elif "Target closed" in err_str or "Browser closed" in err_str or "has been closed" in err_str:
                         print(f"--- Task {task_id}: Trình duyệt đã bị đóng, ngưng chờ video.")
-                        video_tasks[task_id]["status"] = "error"
-                        video_tasks[task_id]["message"] = "🛑 Trình duyệt đã bị đóng, ngưng chờ video!"
+                        task = video_tasks[task_id]
+                        if task["status"] != "error":
+                            task.update(status="error", message="Chrome đã đóng trong lúc kiểm tra. Bấm Check để thử lại.")
                         return
                     else:
                         print(f"--- Task {task_id}: Lỗi khi kiểm tra video: {ex}")
@@ -793,11 +817,8 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                         let cells = grid.querySelectorAll('[data-job-status="completed"]');
                         for(let cell of cells) {
                             let v = cell.querySelector('video');
-                            if(v && v.src && v.src.includes('http') && !v.src.includes('blob:')) {
-                                urls.push(v.src);
-                            } else if(v && v.src && v.src.includes('blob:')) {
-                                urls.push(v.src);
-                            }
+                            const src = v?.currentSrc || v?.src || v?.querySelector('source[src]')?.src;
+                            if (src && /^(https?:|blob:)/.test(src)) urls.push(src);
                         }
                     }
                     // Nếu không tìm được trong grid, fallback lấy video từ history có URL cloudfront/cdn
@@ -812,64 +833,27 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
             
             if video_urls:
                 import urllib.parse
-                save_path = task["params"].get("save_path")
-                out_dir = Path(save_path) if save_path else Path.home() / "Downloads"
-                all_result_urls = []
                 try:
-                    out_dir.mkdir(parents=True, exist_ok=True)
+                    out_file = downloads_folder() / f"{task_id}.mp4"
                     video_tasks[task_id]["message"] = "✅ Video đã sẵn sàng, đang tải xuống..."
-                    for v_idx, v_url in enumerate(video_urls[:1]): # Get latest 1
-                        video_url = v_url
-                        out_file = out_dir / (f"{task_id}.mp4")
-                        if video_url.startswith("blob:"):
-                            b64_data = page.evaluate("""async (url) => {
-                                const response = await fetch(url);
-                                const blob = await response.blob();
-                                return new Promise((resolve, reject) => {
-                                    const reader = new FileReader();
-                                    reader.onloadend = () => resolve(reader.result);
-                                    reader.onerror = reject;
-                                    reader.readAsDataURL(blob);
-                                });
-                            }""", video_url)
-                            import base64
-                            header, encoded = b64_data.split(",", 1)
-                            with open(out_file, "wb") as f:
-                                f.write(base64.b64decode(encoded))
-                        else:
-                            ua = page.evaluate("navigator.userAgent")
-                            resp = context.request.get(video_url, headers={
-                                "User-Agent": ua,
-                                "Referer": "https://higgsfield.ai/",
-                                "Accept": "*/*"
-                            })
-                            if not resp.ok:
-                                raise RuntimeError(f"HTTP {resp.status}")
-                            with open(out_file, "wb") as f:
-                                f.write(resp.body())
-                                
-                        all_urls = [f"/api/video/download/{task_id}?path={urllib.parse.quote(str(out_file))}"]
-                        all_result_urls.extend(all_urls)
-                        
-                        # Tự động gửi video về Telegram khi kiểm tra & tải thành công
-                        try:
-                            from app.services.telegram import get_telegram_config, send_video_to_telegram_async
-                            cfg = get_telegram_config()
-                            if cfg.get("enabled", False):
-                                p_title = manager.get_profile(profile_id)
-                                p_name = p_title.name if p_title else profile_id
-                                send_video_to_telegram_async(
-                                    str(out_file),
-                                    cfg.get("bot_token"),
-                                    cfg.get("chat_id"),
-                                    caption=f"🎬 Video AI kiểm tra hoàn tất!\n📁 Profile: {p_name}"
-                                )
-                        except Exception as _tg_err:
-                            print(f"[Telegram] Lỗi gửi video sau khi check: {_tg_err}")
-                        
-                    video_tasks[task_id]["result_urls"] = all_result_urls
-                    video_tasks[task_id]["status"] = "success"
-                    video_tasks[task_id]["message"] = "Đã tải xong!"
+                    save_video_file(page, video_urls[0], out_file)
+                    try:
+                        from app.services.telegram import get_telegram_config, send_video_to_telegram_async
+                        cfg = get_telegram_config()
+                        if cfg.get("enabled", False):
+                            p_title = manager.get_profile(profile_id)
+                            p_name = p_title.name if p_title else profile_id
+                            send_video_to_telegram_async(
+                                str(out_file), cfg.get("bot_token"), cfg.get("chat_id"),
+                                caption=f"🎬 Video AI kiểm tra hoàn tất!\n📁 Profile: {p_name}"
+                            )
+                    except Exception as _tg_err:
+                        print(f"[Telegram] Lỗi gửi video sau khi check: {_tg_err}")
+
+                    video_tasks[task_id].update(
+                        result_urls=[f"/api/video/download/{task_id}?path={urllib.parse.quote(str(out_file))}"],
+                        status="success", message=f"Đã lưu {out_file.name} vào Downloads.",
+                    )
                     # Cập nhật tag thành 'đã ra video' sau khi tải thành công
                     p_obj = manager.get_profile(profile_id)
                     if p_obj:
@@ -886,13 +870,20 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
             if not connected_via_cdp:
                 try: context.close()
                 except: pass
-            with pw_lock:
-                p.stop()
     except Exception as e:
         import traceback
         traceback.print_exc()
-        video_tasks[task_id].update(status="error", message=str(e))
-        if "context" in locals() and not connected_via_cdp:
+        message = str(e).splitlines()[0] if str(e) else type(e).__name__
+        if context is None:
+            message = f"Không mở được Chrome ({engine}): {message}"
+        task = video_tasks[task_id]
+        if task["status"] != "error":
+            task.update(status="error", message=message)
+        if context is not None and not connected_via_cdp:
             try: context.close()
             except: pass
+    finally:
+        if p is not None:
+            try: p.stop()
+            except Exception: pass
 

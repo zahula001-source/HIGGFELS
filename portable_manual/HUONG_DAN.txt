@@ -1,0 +1,16 @@
+HIGGSFIELD VIDEO — BẢN PORTABLE WINDOWS
+
+1. Giải nén toàn bộ file ZIP vào một thư mục bạn có thể ghi, ví dụ trong Downloads.
+2. Chạy Chay_Tool.bat hoặc mở HiggsfieldPortable.exe.
+3. Vào Profiles, bấm Thêm profile, chọn Chrome hoặc Edge rồi bấm Mở Chrome / Edge.
+4. Đăng nhập trực tiếp trên Higgsfield trong cửa sổ trình duyệt vừa mở.
+5. Trong Tạo Video, thêm thẻ, chọn profile, nhập prompt và kéo tệp tham chiếu vào danh sách.
+   Bấm Lưu thẻ để lưu bản nháp trên máy. Sao chép prompt rồi bấm Tạo video để mở Higgsfield.
+   Dán prompt, chọn tệp tham chiếu và bấm tạo video trên trang Higgsfield.
+6. Check Video mở lại trang trên đúng profile. Chọn History để xem kết quả.
+   Cập nhật trạng thái trong thẻ nếu bạn muốn lưu tiến độ.
+
+Cần Chrome hoặc Edge đã cài trên Windows có .NET Framework 4.x. Không cần cài Python.
+Bản ZIP ban đầu không chứa tài khoản, cookie, thẻ video hoặc tệp tham chiếu.
+Thư mục data được tạo ở lần mở đầu tiên. Nó lưu các thẻ và phiên trình duyệt của máy này.
+Danh sách tệp tham chiếu chỉ lưu đường dẫn. Tệp gốc vẫn nằm ở vị trí bạn đã chọn.

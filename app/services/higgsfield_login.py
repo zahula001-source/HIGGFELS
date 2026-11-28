@@ -1,4 +1,5 @@
 VIDEO_URL = "https://higgsfield.ai/ai/video?model=genjutsu"
+VIDEO_GET_STARTED = ':is(header, nav, .hfnav-actions-group) button:visible:text-is("Get started")'
 
 
 def has_seedance_free_seconds_offer(page, timeout_ms=4000):
@@ -27,25 +28,42 @@ def has_seedance_free_seconds_offer(page, timeout_ms=4000):
         return False
 
 
-def video_login_state(page):
+def video_login_state(page, *, include_lite=False):
     """Return None until video navigation has rendered, then inspect auth buttons."""
     from urllib.parse import urlsplit, parse_qs
     url = urlsplit(page.url)
     if url.hostname != "higgsfield.ai" or url.path != "/ai/video":
         return None
-    if parse_qs(url.query).get("model") != ["genjutsu"]:
+    models = [["genjutsu"], ["genjutsu-lite"]] if include_lite else [["genjutsu"]]
+    if parse_qs(url.query).get("model") not in models:
         return None
     return page.evaluate(r"""() => {
-        const visible = el => !!el.getClientRects().length;
+        const visible = el => !!el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+        const account = [...document.querySelectorAll('button.hfnav-avatar-ring, button[aria-label="Account menu"]')];
+        if (account.some(visible)) return true;
         const auth = [...document.querySelectorAll('button.hfnav-auth-login, button.hfnav-auth-signup')];
         if (auth.some(visible)) return false;
         const buttons = [...document.querySelectorAll('button')];
-        if (buttons.some(el => visible(el) && /^(login|sign up)$/i.test((el.innerText || '').trim()))) return false;
-        if ([...document.querySelectorAll('button')].some(el => visible(el) && (el.innerText || '').includes('Continue with Microsoft'))) return false;
-        // Do not count a blank/loading document as authenticated.
-        if (!document.querySelector('.hfnav-actions-group, button.hfnav-avatar-ring, button[aria-label="Account menu"], header, nav')) return null;
-        return true;
+        if (buttons.some(el => visible(el) && /^(log\s*in|sign in|sign up|continue with microsoft)$/i.test(el.innerText.trim()))) return false;
+        const headerButtons = [...document.querySelectorAll('header button, nav button, .hfnav-actions-group button')];
+        if (headerButtons.some(el => visible(el) && /^get started$/i.test(el.innerText.trim()))) return false;
+        return null;
     }""")
+
+
+def open_video_login_state(pages):
+    """An authenticated video tab takes precedence over a stale login tab."""
+    observed = None
+    for page in pages:
+        try:
+            state = video_login_state(page, include_lite=True)
+        except Exception:
+            continue
+        if state is True:
+            return True
+        if state is False:
+            observed = False
+    return observed
 
 
 def wait_video_login_state(page, timeout_ms=8000):

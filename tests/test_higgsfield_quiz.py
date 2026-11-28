@@ -296,6 +296,50 @@ class QuizTests(unittest.TestCase):
         self.assertEqual(self.page.evaluate('window.answerClicks'), 0)
         self.assertEqual(self.page.evaluate('window.wrongClicks'), 0)
 
+    def test_claim_checks_terms_before_continuing_and_waits_for_completion(self):
+        self.page.set_content("""
+            <h1>Claim your username<br>to get started</h1>
+            <label><input type="checkbox" id="terms" hidden>
+                I agree to the <a href="/terms">Terms of Use</a>, acknowledge the
+                <a href="/privacy">Privacy Policy</a>, and confirm I'm at least 18 years old.
+            </label>
+            <label><input type="checkbox" id="other">Send product news</label>
+            <button id="finish" disabled>Get started</button>
+            <script>
+                window.submissions = 0;
+                const terms = document.getElementById('terms');
+                const finish = document.getElementById('finish');
+                terms.onchange = () => finish.disabled = !terms.checked;
+                finish.onclick = () => {
+                    if (terms.checked) window.submissions++;
+                    finish.disabled = true;
+                };
+            </script>
+        """)
+        handle_quiz_step(self.page, self.state, self.logs.append)
+        self.assertTrue(self.page.locator("#terms").is_checked())
+        self.assertFalse(self.page.locator("#other").is_checked())
+        self.assertEqual(self.page.evaluate("window.submissions"), 1)
+        self.assertFalse(self.state["completed"])
+
+        self.page.set_content("<h1>You're all set!</h1>")
+        self.assertTrue(handle_quiz_step(self.page, self.state, self.logs.append))
+        self.assertTrue(self.state["completed"])
+
+    def test_claim_checks_custom_checkbox_with_external_label(self):
+        self.page.set_content("""
+            <h1>Claim your username<br>to get started</h1>
+            <button id="terms" role="checkbox" aria-checked="false" aria-labelledby="agreement">□</button>
+            <div id="agreement">I agree to the Terms of Use and confirm I'm at least 18 years old.</div>
+            <script>
+                const terms = document.getElementById('terms');
+                terms.onclick = () => terms.setAttribute('aria-checked', 'true');
+            </script>
+        """)
+        handle_quiz_step(self.page, self.state, self.logs.append)
+        self.assertEqual(self.page.locator("#terms").get_attribute("aria-checked"), "true")
+        self.assertFalse(self.state["completed"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

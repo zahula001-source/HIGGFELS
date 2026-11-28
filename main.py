@@ -1,7 +1,6 @@
 """
 Antidetect Unlimited V4 - Hỗ trợ Cookie BitBrowser + Random Fingerprint + Tabs persistence
 """
-import threading
 import uvicorn
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -20,7 +19,6 @@ from app.core.config import STATIC_DIR
 from app.api.profiles import router as profiles_router
 from app.api.video import router as video_router
 from app.api.system import router as system_router
-from app.utils.file_watcher import _watch_downloads_folder
 
 app = FastAPI(title="Antidetect Unlimited - Camoufox Edition V4", version="4.0")
 
@@ -46,9 +44,6 @@ def read_root():
     return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-store"})
 
 if __name__ == "__main__":
-    # KHỞI CHẠY BACKGROUND WATCHER DOWNLOADS ĐỂ TỰ ĐỘNG ĐỔI ĐUÔI FILE LẠ THÀNH .MP4/.JPG
-    threading.Thread(target=_watch_downloads_folder, daemon=True).start()
-
     print("""
 =================================================
 ║   Antidetect Unlimited V4 - Full Featured      ║

@@ -15,10 +15,17 @@ def refresh_video_history(page):
         page.wait_for_timeout(800)
 
 
+def set_status_zoom(page, percent=90):
+    """Reduce the Higgsfield page layout so clipped status badges become visible."""
+    page.evaluate("""(percent) => {
+        const zoom = `${percent}%`;
+        document.documentElement.style.zoom = zoom;
+        if (document.body) document.body.style.zoom = '';
+    }""", percent)
+
+
 def set_status_zoom_80(page):
-    page.keyboard.press("Control+0")
-    page.keyboard.press("Control+-")
-    page.keyboard.press("Control+-")
+    set_status_zoom(page, 80)
 
 
 def confirm_generation(page):
@@ -29,8 +36,17 @@ def confirm_generation(page):
         try:
             wait_for_generation(page)
         except Exception:
-            set_status_zoom_80(page)
-            wait_for_generation(page)
+            last_error = None
+            for zoom in (90, 80):
+                set_status_zoom(page, zoom)
+                page.wait_for_timeout(700)
+                try:
+                    wait_for_generation(page, timeout=5000)
+                    return
+                except Exception as error:
+                    last_error = error
+            if last_error:
+                raise last_error
 
 
 def schedule_video_recheck(context, profile_id, task, minutes):

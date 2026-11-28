@@ -1,5 +1,7 @@
-from pydantic import BaseModel
-from typing import Optional, Dict, Any
+import ipaddress
+import re
+from pydantic import BaseModel, Field, field_validator
+from typing import Optional, Dict, Any, Literal
 from datetime import datetime
 import uuid
 
@@ -9,6 +11,25 @@ class ProxyConfig(BaseModel):
     port: int
     username: Optional[str] = None
     password: Optional[str] = None
+
+class BrowserProxyConfig(ProxyConfig):
+    type: Literal["http", "https", "socks4", "socks5"] = "http"
+    port: int = Field(ge=1, le=65535)
+
+    @field_validator("host")
+    @classmethod
+    def validate_host(cls, host: str) -> str:
+        host = host.strip()
+        if ":" in host:
+            address = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+            return f"[{ipaddress.IPv6Address(address)}]"
+        label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+        if len(host) > 253 or not re.fullmatch(rf"{label}(?:\.{label})*\.?", host):
+            raise ValueError("Địa chỉ proxy không hợp lệ")
+        return host
+
+class ProfileProxyUpdate(BaseModel):
+    proxy: Optional[BrowserProxyConfig]
 
 class ProfileCreate(BaseModel):
     name: str
@@ -47,6 +68,7 @@ class LaunchRequest(BaseModel):
     enable_ext: bool = False
     keep_open_after_check: bool = True
     manual_open: bool = False
+    auto_login: bool = True
     engine: str = "cloakbrowser"
     generate_ip: bool = False
     generate_hma: bool = False

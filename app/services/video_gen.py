@@ -1,3 +1,4 @@
+from app.downloads import configure_browser_downloads, connect_profile_browser, downloads_folder, save_video_file
 from app.services.video_history import confirm_generation, refresh_video_history, schedule_video_recheck, set_status_zoom_80
 import asyncio
 import threading
@@ -15,12 +16,18 @@ from app.core.state import pw_lock, video_tasks, video_tasks_chat, check_video_t
 from app.core.config import BASE_DIR, STATIC_DIR, DATA_DIR, PROFILES_FILE
 from app.models import ProfileCreate, LaunchRequest
 from app.manager import manager
-from app.browser import launch_profile_with_fallback, close_profile, is_running, list_running
+from app.browser_sessions import BROWSER_LABELS, record_browser_open, record_higgsfield_login
+from app.browser import launch_profile_with_fallback, close_profile, is_running, list_running, profile_debug_ports
 from app.browser_settings import browser_launch_options
 from app.services.browser_navigation import install_higgsfield_pricing_guard, install_vpn_welcome_guard
 from app.services.higgsfield_popups import install_upgrade_plan_guard
 from app.services.higgsfield_quiz import handle_quiz_step
 from app.services.higgsfield_login import read_free_gens
+from app.services.microsoft_recovery import (
+    MICROSOFT_PASSWORD_LOCKOUT_MESSAGE,
+    click_microsoft_looks_good,
+    has_microsoft_password_lockout,
+)
 
 def _close_blank_tabs(context, keep_page=None):
     """Close stray about:blank/new-tab pages while preserving one useful browser tab."""
@@ -55,24 +62,23 @@ def _open_browser_with_fp(p, profile, ext_path, attempt=1, enable_ext_btn2=False
     close_old_tabs=True: đóng hết các tab cũ khi mở lên (chỉ dùng cho video creation)
     """
     # Nếu chrome đang mở, ưu tiên dùng chrome đó
-    from app.browser import prepare_chrome_136_profile
+    from app.browser import profile_runtime_dir
     from app.browser import ensure_profile_network_mode
+    from app.fingerprint import get_proxy_dict
     ensure_profile_network_mode(profile, generate_ip=generate_ip, engine=engine)
-    runtime_dir = profile.user_data_dir if engine == "cloakbrowser" else prepare_chrome_136_profile(profile.user_data_dir)
-    port_file = Path(runtime_dir) / "cdp_port.txt"
-    if reuse_existing and port_file.exists():
-        try:
-            port = int(port_file.read_text().strip())
-            browser = p.chromium.connect_over_cdp(f"http://localhost:{port}")
-            print(f"Đã kết nối vào Chrome đang mở của profile {profile.name} qua CDP port {port}")
-            context = browser.contexts[0]
+    runtime_dir = profile_runtime_dir(profile, engine)
+    if reuse_existing and p is not None:
+        for port in profile_debug_ports(runtime_dir):
+            try:
+                browser = connect_profile_browser(p.chromium, f"http://127.0.0.1:{port}", timeout=3000)
+                context = browser.contexts[0]
+            except Exception:
+                continue
             install_vpn_welcome_guard(context)
             install_upgrade_plan_guard(context)
             install_higgsfield_pricing_guard(context)
             _close_blank_tabs(context)
             return context, True
-        except Exception as e:
-            pass
             
     args = [
         "--disable-blink-features=AutomationControlled",
@@ -82,6 +88,7 @@ def _open_browser_with_fp(p, profile, ext_path, attempt=1, enable_ext_btn2=False
         "--lang=vi-VN",
         "--accept-lang=vi-VN,vi",
     ]
+    # AliasMode starts with its default device settings, as in Check Video.
     if engine == "cloakbrowser":
         args.append("--fingerprint=" + str(profile.fingerprint.get("random_id", 123456)))
     # Bỏ tải extension và cờ automation mặc định của Playwright để tránh lộ bot
@@ -125,14 +132,17 @@ def _open_browser_with_fp(p, profile, ext_path, attempt=1, enable_ext_btn2=False
         print(f"Global extension load err: {e}")
         
     from app.browser_settings import filter_proxy_extensions
-    extension_dirs = filter_proxy_extensions(extension_dirs, generate_ip=generate_ip)
+    profile_proxy = getattr(profile, "proxy", None)
+    extension_dirs = filter_proxy_extensions(
+        extension_dirs, generate_ip=generate_ip, profile_proxy=bool(profile_proxy)
+    )
     try:
         from app.extensions import pin_active_vpn_extension
         pin_active_vpn_extension(runtime_dir)
     except Exception as exc:
         print(f"VPN pin update failed: {exc}")
     from app.browser_settings import algodata_disabled
-    if algodata_disabled() and not generate_ip:
+    if algodata_disabled() and not generate_ip and not profile_proxy:
         from app.extensions import direct_connection_extension
         extension_dirs.append(direct_connection_extension(runtime_dir))
     if extension_dirs:
@@ -144,17 +154,21 @@ def _open_browser_with_fp(p, profile, ext_path, attempt=1, enable_ext_btn2=False
         pass
         
     from app.browser_settings import get_algo_proxy
-    raw_proxy = get_algo_proxy(profile.name)
-    if raw_proxy:
-        from app.proxy_forwarder import start_forwarder
-        local_server = start_forwarder(raw_proxy)
-        algo_proxy = {"server": local_server}
+    if profile_proxy:
+        raw_proxy = get_proxy_dict(profile_proxy)
+        algo_proxy = raw_proxy
     else:
-        algo_proxy = None
+        raw_proxy = get_algo_proxy(profile.name)
+        if raw_proxy:
+            from app.proxy_forwarder import start_forwarder
+            local_server = start_forwarder(raw_proxy)
+            algo_proxy = {"server": local_server}
+        else:
+            algo_proxy = None
 
     try:
         from app.browser_settings import get_global_args
-        args.extend(get_global_args(raw_proxy, engine=engine, generate_ip=generate_ip))
+        args.extend(get_global_args(raw_proxy, engine=engine, generate_ip=generate_ip, profile_proxy=bool(profile_proxy)))
     except Exception as e:
         pass
         
@@ -176,8 +190,6 @@ def _open_browser_with_fp(p, profile, ext_path, attempt=1, enable_ext_btn2=False
             "user_data_dir": runtime_dir,
             "headless": False,
             "args": cloak_args,
-            "accept_downloads": True,
-            "downloads_path": str(Path.home() / "Downloads"),
             "proxy": algo_proxy
         }
         
@@ -192,19 +204,23 @@ def _open_browser_with_fp(p, profile, ext_path, attempt=1, enable_ext_btn2=False
             context = p.chromium.launch_persistent_context(
                 runtime_dir, executable_path=str(BINARY), headless=False,
                 proxy=algo_proxy, ignore_default_args=ignore_args, args=args,
-                accept_downloads=True, downloads_path=str(Path.home() / "Downloads"),
             )
     else:
+        if engine == "aliasmode":
+            from app.aliasmode import ensure_binary
+            browser_options = {"executable_path": str(ensure_binary())}
+        else:
+            browser_options = browser_launch_options()
         context = p.chromium.launch_persistent_context(
             runtime_dir,
             headless=False,
+            timeout=30000,
             proxy=algo_proxy,
-            **browser_launch_options(),
+            **browser_options,
             ignore_default_args=ignore_args,
             args=args,
-            accept_downloads=True,
-            downloads_path=str(Path.home() / "Downloads"),
         )
+    configure_browser_downloads(context)
         
     try:
         import json
@@ -244,6 +260,7 @@ def _open_browser_with_fp(p, profile, ext_path, attempt=1, enable_ext_btn2=False
     except: pass
 
 
+    record_browser_open(runtime_dir)
     return context, False
 
 def _activate_canvas_spoof(context, ext_path):
@@ -568,11 +585,12 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
     from pathlib import Path
 
     if not save_path:
-        save_path = str(Path.home() / "Downloads")
+        save_path = str(downloads_folder())
     else:
         save_path = str(Path(save_path))
 
-    manager.randomize_fingerprint(profile_id)
+    if engine != "aliasmode":
+        manager.randomize_fingerprint(profile_id)
     profile = manager.get_profile(profile_id)
     if not profile:
         video_tasks[task_id] = {**video_tasks.get(task_id, {}), "status": "error", "message": "Profile not found"}
@@ -584,14 +602,24 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
         ext_path = None
     global GLOBAL_MAX_RETRIES
 
+    browser_label = BROWSER_LABELS.get(engine, "Chrome")
     video_tasks.setdefault(task_id, {}).update(
         status="running",
-        message="Đang mở trình duyệt...",
+        message=f"Đang mở {browser_label}...",
         recheck_after_minutes=None,
         video_recheck=None,
     )
     video_tasks_chat[task_id] = {"messages": [], "queue": []}
     is_retrying = False
+
+    try:
+        from datetime import datetime
+        opened_at = datetime.now().strftime("%H:%M %d/%m")
+        note = f"Đang tạo video ({opened_at})"
+        if manager.update_notes(profile_id, note):
+            profile.notes = note
+    except Exception as error:
+        print(f"Lỗi cập nhật ghi chú lúc bắt đầu tạo video: {error}")
 
     def sync_chat(pg):
         if task_id not in video_tasks_chat: return
@@ -648,6 +676,7 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                 except: pass
         except: pass
 
+    p = context = None
     try:
         if engine == "cloakbrowser":
             p = None
@@ -658,6 +687,7 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
             context, connected_via_cdp = _open_browser_with_fp(p, profile, ext_path, attempt=1, enable_ext_btn2=enable_ext_btn2, is_headless=is_headless, engine=engine, generate_ip=generate_ip)
 
         video_tasks[task_id]["browser_opened_at_ts"] = time.time()
+        print(f"Create Video: Chrome đã sẵn sàng ({engine})", flush=True)
 
         existing_status = _existing_generation_status(context)
         if existing_status:
@@ -1159,7 +1189,13 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
             video_tasks[task_id] = {**video_tasks.get(task_id, {}), "status": "running", "message": "Đang chờ đăng nhập hoàn tất..."}
             try:
                 page.wait_for_timeout(4000) # Đợi trang load xong sau khi Auth
-                
+
+                def stop_for_password_lockout():
+                    if not has_microsoft_password_lockout(page):
+                        return False
+                    video_tasks[task_id].update(status="limit", message=MICROSOFT_PASSWORD_LOCKOUT_MESSAGE)
+                    return True
+
                 login_success = False
                 for _ in range(15): # Lặp tối đa ~30s
                     # Theo dõi cả popup OAuth và tab Higgsfield. Microsoft có
@@ -1183,6 +1219,8 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                     except Exception:
                         pass
                     page = select_login_page()
+                    if stop_for_password_lockout():
+                        return
 
                     # 0. Quét xem có bị báo lỗi Limit từ server higgsfield không
                     try:
@@ -1198,6 +1236,11 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                     
                     # 1. Quét xem có dialog xác nhận tuổi không, nếu có thì click
                     check_popups(page)
+
+                    if click_microsoft_looks_good(page):
+                        print("Clicked Microsoft security-info confirmation: Looks good")
+                        page.wait_for_timeout(1500)
+                        continue
                     
                     # 1.1 Xử lý Login Microsoft nếu nó bắt nhập lại email/mật khẩu hoặc hiện bảng báo/yes
                     try:
@@ -1219,17 +1262,23 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                                         else:
                                             page.keyboard.press("Enter")
                                         page.wait_for_timeout(3000)
-                                        
+                                        if stop_for_password_lockout():
+                                            return
+
                                         pwd_input = page.locator('input[type="password"], input[name="passwd"], input[id="i0118"]')
                                         if pwd_input.count() > 0 and pwd_input.first.is_visible():
                                             pwd_input.first.fill(parts[1].strip())
                                             page.wait_for_timeout(1000)
+                                            if stop_for_password_lockout():
+                                                return
                                             next_btn = page.locator('#idSIButton9, input[type="submit"]')
                                             if next_btn.count() > 0 and next_btn.first.is_visible():
                                                 next_btn.first.click()
                                             else:
                                                 page.keyboard.press("Enter")
                                             page.wait_for_timeout(4000)
+                                            if stop_for_password_lockout():
+                                                return
                                             
                         # Click "Có" / "Yes" / "Chấp nhận" / "Looks good" nếu nó hiện ra
                         yes_btn = page.locator('input#idSIButton9, button#idSIButton9, button#acceptButton, input#acceptButton, input[value*="Có"], input[value*="Yes"], input[value*="Chấp nhận"], input[value*="Accept"], input[value*="Trông rất được"], input[value*="Looks good"]')
@@ -1363,6 +1412,9 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
         if "from_logout=1" in page.url or page.evaluate("() => Array.from(document.querySelectorAll('button')).some(b => b.innerText && b.innerText.includes('Continue with Microsoft'))"):
             raise Exception("higgsfield_logout")
 
+        from app.browser import profile_runtime_dir
+        record_higgsfield_login(profile_runtime_dir(profile, engine, prepare=False), True)
+
         # Đóng popup quảng cáo "Plans with up to..." nếu có
         try:
             promo_closed = page.evaluate("""() => {
@@ -1405,7 +1457,7 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                 if media_paths:
                     for path in media_paths:
                         if path and Path(path).exists():
-                            if path.lower().endswith(('.mp4', '.mov', '.avi', '.webm', '.mkv')):
+                            if Path(path).stem.endswith("_vid") or path.lower().endswith(('.mp4', '.mov', '.avi', '.webm', '.mkv')):
                                 videos_to_upload.append(path)
                             else:
                                 images_to_upload.append(path)
@@ -2510,6 +2562,8 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                     resume_url = page.url
                     if video_tasks[task_id].pop("restart_browser_before_cancel", True):
                         video_tasks[task_id]["message"] = "Đang đóng Chrome để reset trước khi đổi IP..."
+                        video_tasks[task_id].pop("browser_opened_at_ts", None)
+                        video_tasks[task_id].pop("browser_last_seen_ts", None)
                         if connected_via_cdp:
                             context.browser.new_browser_cdp_session().send("Browser.close")
                         try:
@@ -2529,6 +2583,7 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                             engine=engine, generate_ip=True,
                             reuse_existing=False,
                         )
+                        video_tasks[task_id]["browser_opened_at_ts"] = time.time()
                         page = context.pages[0] if context.pages else context.new_page()
                     else:
                         video_tasks[task_id]["message"] = "Chrome vừa mở xong, đang đổi IP mới..."
@@ -2799,78 +2854,7 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                 for v_idx, v_url in enumerate(video_urls):
                     video_url = v_url
                     out_file = out_dir / (f"{task_id}.mp4" if len(video_urls) == 1 else f"{task_id}_{v_idx+1}.mp4")
-                    if video_url.startswith("blob:"):
-                        b64_data = page.evaluate("""async (url) => {
-                            const response = await fetch(url);
-                            const blob = await response.blob();
-                            return new Promise((resolve, reject) => {
-                                const reader = new FileReader();
-                                reader.onloadend = () => resolve(reader.result);
-                                reader.onerror = reject;
-                                reader.readAsDataURL(blob);
-                            });
-                        }""", video_url)
-                        import base64
-                        header, encoded = b64_data.split(",", 1)
-                        with open(out_file, "wb") as f:
-                            f.write(base64.b64decode(encoded))
-                    else:
-                        # DỰ PHÒNG 3 LỚP ĐỂ TẢI VIDEO THÀNH CÔNG 100%
-                        success = False
-                        err_msg = ""
-                        
-                        # Lớp 1: Tải bằng Playwright API (thêm User-Agent và Referer để tránh bị CDN block gây lỗi ETIMEDOUT)
-                        try:
-                            ua = page.evaluate("navigator.userAgent")
-                            resp = context.request.get(video_url, headers={
-                                "User-Agent": ua,
-                                "Referer": "https://higgsfield.ai/",
-                                "Accept": "*/*"
-                            }, timeout=60000)
-                            if resp.ok:
-                                with open(out_file, "wb") as f:
-                                    f.write(resp.body())
-                                success = True
-                            else:
-                                err_msg = f"HTTP {resp.status}"
-                        except Exception as e:
-                            err_msg = str(e)
-                            
-                        # Lớp 2: Nếu Lớp 1 thất bại (bị block kết nối), tải trực tiếp bằng JS trong lòng Page
-                        if not success:
-                            try:
-                                b64_data = page.evaluate("""async (url) => {
-                                    const response = await fetch(url);
-                                    if (!response.ok) throw new Error('Fetch failed');
-                                    const blob = await response.blob();
-                                    return new Promise((resolve, reject) => {
-                                        const reader = new FileReader();
-                                        reader.onloadend = () => resolve(reader.result);
-                                        reader.onerror = reject;
-                                        reader.readAsDataURL(blob);
-                                    });
-                                }""", video_url)
-                                import base64
-                                header, encoded = b64_data.split(",", 1)
-                                with open(out_file, "wb") as f:
-                                    f.write(base64.b64decode(encoded))
-                                success = True
-                            except Exception as e:
-                                err_msg = f"JS Fetch Lỗi: {e}"
-                                
-                        # Lớp 3: Phương án cuối cùng, bắn sang tab mới để ép trình duyệt tải
-                        if not success:
-                            try:
-                                dl_page = context.new_page()
-                                dl_page.goto(video_url, timeout=30000)
-                                dl_page.wait_for_timeout(5000)
-                                # File tải về sẽ rơi vào _on_download event của Playwright, nhưng ta không biết tên file. 
-                                # Cách tốt nhất là báo lỗi để retry nếu 2 lớp trên thất bại.
-                                dl_page.close()
-                                raise Exception(f"Tải video thất bại sau 3 cách. Lỗi gốc: {err_msg}")
-                            except Exception as e:
-                                raise e
-                               
+                    save_video_file(page, video_url, out_file)
                     # Phần này chạy chung cho cả 2 trường hợp tải thành công (blob hoặc http)
                     try:
                         from app.services.telegram import get_telegram_config, send_video_to_telegram_async
@@ -3186,12 +3170,11 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
         except: pass
 
     except Exception as e:
-        # Bắt buộc đóng trình duyệt ngay lập tức nếu có lỗi hoặc văng để retry có thể lấy FP mới
-        try:
-            if not connected_via_cdp:
-                context.close()
-        except: pass
-    
+        if context is None:
+            message = str(e).splitlines()[0] if str(e) else type(e).__name__
+            video_tasks[task_id].update(status="error", message=f"Không mở được {browser_label}: {message}")
+            return
+
         if "higgsfield_logout" in str(e):
             print(f"--- Bị văng! Báo cho frontend tự động thử lại task {task_id}...")
             video_tasks[task_id] = {**video_tasks.get(task_id, {}), 
