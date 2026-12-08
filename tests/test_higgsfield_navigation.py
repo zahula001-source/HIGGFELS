@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
 from app.services.browser_navigation import install_higgsfield_pricing_guard, navigate_higgsfield
-from app.services.higgsfield_login import VIDEO_GET_STARTED, has_seedance_free_seconds_offer, video_login_state
+from app.services.higgsfield_login import VIDEO_GET_STARTED, has_seedance_free_seconds_offer, read_free_gens, read_quality, video_login_state
 
 
 URL = 'https://higgsfield.ai/ai/video?model=genjutsu'
@@ -91,6 +91,31 @@ class VideoLoginStateTests(unittest.TestCase):
 
 
 class SeedanceOfferTests(unittest.TestCase):
+    def test_visible_free_gen_badge_after_hidden_copy(self):
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.set_content("""
+                    <div hidden data-generation-free-gens="true"><button role="switch">0 left</button></div>
+                    <div><button role="switch" aria-label="Use free generations" aria-checked="false"
+                        onclick="this.dataset.clicked = 'true'">Use free generations</button><span aria-live="polite"></span></div>
+                    <button aria-label="Quality: 720p">Quality</button>
+                    <script>setTimeout(() => document.querySelector('[aria-live]').textContent = '1', 300)</script>
+                """)
+                self.assertEqual(read_free_gens(page, timeout_ms=3000, enable=False)["count"], 1)
+                self.assertEqual(read_quality(page, immediate=True), "720p")
+                self.assertIsNone(page.get_by_role("switch").get_attribute("data-clicked"))
+                for resolution in ("720p", "480p"):
+                    page.set_content(f"""
+                        <p>Seedance 2.5 Free Seconds</p><span hidden>free gen 1 480p</span>
+                        <div><span>free gen</span> <b>1</b> <span>{resolution}</span></div>
+                    """)
+                    allowance = read_free_gens(page, immediate=True, enable=False)
+                    self.assertEqual((allowance["count"], allowance["quality"]), (1, resolution))
+            finally:
+                browser.close()
+
     def test_reads_available_60_second_card_after_opening_gift(self):
         html = """
             <button aria-haspopup="dialog" aria-label="Special offers, new offers available"

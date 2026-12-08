@@ -4182,13 +4182,13 @@
                   <div id="imgMultiGallery_${fId}" style="display:flex;gap:4px;width:100%;height:100%;overflow-x:auto;overflow-y:hidden;align-items:center;padding:4px;flex-wrap:nowrap;box-sizing:border-box;">
                     <div id="imgMultiEmpty_${fId}" class="dz-label" style="font-size:10px;flex-shrink:0;text-align:center;min-width:60px;">
                       <div style="font-size:18px;">🖼️</div>
-                      <div>Chọn hoặc thả ảnh / video</div>
+                      <div>Chọn hoặc thả ảnh</div>
                       <div style="font-size:9px;color:#6b7280;">(Tối đa 10 ảnh)</div>
                     </div>
                   </div>
                   <div id="imgMultiCount_${fId}" style="display:none;position:absolute;top:4px;right:6px;background:#6d5dfc;color:#fff;font-size:10px;font-weight:700;border-radius:10px;padding:2px 6px;">0</div>
                 </div>
-                <input type="file" id="imgInputMulti_${fId}" accept="image/*,video/*,.mov,.mkv,.avi,.m4v,.webm" multiple style="display:none" onchange="previewImgMulti(event, '${fId}')">
+                <input type="file" id="imgInputMulti_${fId}" accept="image/*" multiple style="display:none" onchange="previewImgMulti(event, '${fId}')">
               </div>
 
               <!-- NÚT PHẢI: Tải video lên -->
@@ -4613,6 +4613,7 @@
 
         sel.innerHTML = optionsHtml;
         sel.value = cur;
+        updateVideoProfileTag(sel.id.slice('videoProfileId_'.length));
         sel.dataset.previousValue = cur;
         const picker = sel.closest('.profile-picker');
         picker.querySelector('.profile-picker-trigger span').textContent = sel.selectedOptions[0]?.dataset.name || 'Chọn profile';
@@ -4719,6 +4720,7 @@
 
     // ===== IMAGE UPLOAD (nhiều ảnh) =====
     function isVideoUpload(file) {
+      if (file.type.startsWith('image/')) return false;
       return file.type.startsWith('video/') || /\.(mp4|mov|avi|webm|mkv|m4v|mpeg|mpg|3gp)$/i.test(file.name);
     }
 
@@ -4784,7 +4786,8 @@
     function previewImgMulti(event, fId) {
       const files = Array.from(event.target.files);
       event.target.value = '';
-      addCardMedia(files, fId);
+      if (files.some(isVideoUpload)) showToast('Hãy chọn video ở ô video.');
+      addCardMedia(files.filter(file => !isVideoUpload(file)), fId);
     }
 
     function allowCardMediaDrop(event) {

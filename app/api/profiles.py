@@ -1160,14 +1160,7 @@ SEEDANCE_FREE_SECONDS_TAG = "seedance 2.5-60s"
 
 
 def check_free_gen_full_flow(page, profile_id: str, timeout_ms: int = 15000, fast_first_step_ms: int = 4000) -> Optional[str]:
-    """Quy trình kiểm tra Free Gen chuẩn theo yêu cầu:
-    1. Check ở https://higgsfield.ai/ai/video?model=genjutsu (Lần 1 nhanh 4s)
-       - Không thấy thì load lại trang phát nữa (reload) và check lại (Lần 2 thời gian đầy đủ)
-    2. Kiểm tra hộp quà. Nếu có ưu đãi Seedance 60 giây thì lưu tag và kết thúc.
-    3. Nếu không có ưu đãi thì kiểm tra Genjutsu Lite.
-       - Không thấy thì load lại trang phát nữa (reload) và check lại (Lần 2 thời gian đầy đủ)
-    4. Lưu tag của Genjutsu thường, Lite hoặc không free theo kết quả.
-    """
+    """Lưu Free Gen đầu tiên trên Genjutsu hoặc Lite, rồi mới xét Seedance nếu cả hai đều thiếu."""
     HIGGSFIELD_VIP_URL = "https://higgsfield.ai/ai/video?model=genjutsu"
     HIGGSFIELD_LITE_URL = "https://higgsfield.ai/ai/video?model=genjutsu-lite"
 
@@ -1191,7 +1184,7 @@ def check_free_gen_full_flow(page, profile_id: str, timeout_ms: int = 15000, fas
         has_free = not info.get("disabled") and (free_count is None or free_count > 0)
         if not has_free:
             return None
-        quality = read_quality(page, timeout_ms=3000) or ""
+        quality = info.get("quality") or read_quality(page, timeout_ms=timeout_ms) or ""
         suffix = " lite" if is_lite else ""
         if free_count is not None and quality:
             tag = f"free gen {free_count} {quality}{suffix}"
@@ -1210,74 +1203,44 @@ def check_free_gen_full_flow(page, profile_id: str, timeout_ms: int = 15000, fas
     except Exception:
         pass
 
-    vip_tag = None
-    # ──── BƯỚC 1: Check ở genjutsu (Lần 1 - Chờ nhanh 4s) ────
-    try:
-        print(f"[{profile_id}] Kiểm tra Free Gens trên genjutsu (Lần 1)...")
-        if "model=genjutsu" not in page.url or "model=genjutsu-lite" in page.url:
-            try:
-                navigate_higgsfield(page, HIGGSFIELD_VIP_URL)
-                page.wait_for_timeout(1000)
-            except Exception as e:
-                print(f"Lỗi điều hướng genjutsu: {e}")
-
-        free_info = read_free_gens(page, timeout_ms=fast_first_step_ms)
-        vip_tag = _eval_free_info(free_info, is_lite=False)
-    except Exception as e:
-        print(f"[{profile_id}] Lỗi tạm thời kiểm tra genjutsu (Lần 1): {e}")
-
-    if not vip_tag:
+    saved_tag = (live_profile.notes or "").strip().lower()
+    retain_saved_tag = False
+    for url, is_lite in ((HIGGSFIELD_VIP_URL, False), (HIGGSFIELD_LITE_URL, True)):
         try:
-            print(f"[{profile_id}] Chưa thấy Use free gens trên genjutsu -> Reload lại trang để kiểm tra lần 2...")
-            page.reload(wait_until="domcontentloaded", timeout=30000)
-            page.wait_for_timeout(1500)
-            free_info = read_free_gens(page, timeout_ms=timeout_ms)
-            vip_tag = _eval_free_info(free_info, is_lite=False)
+            if page.url != url:
+                navigate_higgsfield(page, url)
+            info = read_free_gens(page, timeout_ms=fast_first_step_ms, enable=False)
+            tag = _eval_free_info(info, is_lite)
+            if not tag:
+                previous_info = info
+                page.reload(wait_until="domcontentloaded", timeout=30000)
+                info = read_free_gens(page, timeout_ms=timeout_ms, enable=False)
+                tag = _eval_free_info(info, is_lite)
+                suffix = " lite" if is_lite else ""
+                if previous_info is None and info is None and saved_tag in (
+                    "free gen 1 720p" + suffix, "free gen 1 480p" + suffix,
+                ):
+                    retain_saved_tag = True
         except Exception as e:
-            print(f"[{profile_id}] Lỗi tạm thời kiểm tra genjutsu (Lần 2): {e}")
+            print(f"[{profile_id}] Chưa kiểm tra xong {url}, giữ tag hiện tại: {e}")
+            return None
+        if tag:
+            print(f"[{profile_id}] Đã nhận diện {tag}.")
+            return _save_tag(tag)
 
+    if retain_saved_tag:
+        print(f"[{profile_id}] Chưa đọc được trạng thái Free Gen để thay tag {saved_tag}.")
+        return saved_tag
+
+    # Hộp quà Seedance nằm trên Genjutsu thường.
     try:
+        navigate_higgsfield(page, HIGGSFIELD_VIP_URL)
         has_offer = has_seedance_free_seconds_offer(page)
     except Exception as e:
-        print(f"[{profile_id}] Lỗi kiểm tra hộp quà: {e}")
-        has_offer = False
+        print(f"[{profile_id}] Chưa kiểm tra được hộp quà, giữ tag hiện tại: {e}")
+        return None
     if has_offer:
-        print(f"[{profile_id}] Hộp quà có ưu đãi Seedance 2.5 Free Seconds.")
         return _save_tag(SEEDANCE_FREE_SECONDS_TAG)
-
-    # ──── BƯỚC 2: Check ở genjutsu-lite (Lần 1 - Chờ nhanh 4s) ────
-    try:
-        print(f"[{profile_id}] Chuyển sang kiểm tra genjutsu-lite (Lần 1)...")
-        navigate_higgsfield(page, HIGGSFIELD_LITE_URL)
-        page.wait_for_timeout(1000)
-        free_info_lite = read_free_gens(page, timeout_ms=fast_first_step_ms)
-        tag_lite = _eval_free_info(free_info_lite, is_lite=True)
-    except Exception as e:
-        print(f"[{profile_id}] Lỗi tạm thời kiểm tra genjutsu-lite (Lần 1): {e}")
-        tag_lite = None
-
-    if vip_tag or tag_lite:
-        return _save_tag(vip_tag or tag_lite)
-
-    # Không thấy -> Reload lại trang phát nữa! (Lần 2)
-    try:
-        print(f"[{profile_id}] Chưa thấy Use free gens trên genjutsu-lite -> Reload lại trang để kiểm tra lần 2...")
-        try:
-            page.reload(wait_until="domcontentloaded", timeout=30000)
-            page.wait_for_timeout(1500)
-        except Exception as e:
-            print(f"Lỗi reload genjutsu-lite: {e}")
-
-        free_info_lite = read_free_gens(page, timeout_ms=timeout_ms)
-        tag_lite = _eval_free_info(free_info_lite, is_lite=True)
-        if tag_lite:
-            print(f"Kiểm tra Free Gens thành công sau khi reload (genjutsu-lite): {tag_lite}")
-            return _save_tag(tag_lite)
-    except Exception as e:
-        print(f"[{profile_id}] Lỗi tạm thời kiểm tra genjutsu-lite (Lần 2): {e}")
-
-    # ──── BƯỚC 3: Cả 2 trang đều không thấy -> Gắn tag là 'không free' ────
-    print(f"[{profile_id}] Cả 2 trang genjutsu và genjutsu-lite đều không thấy Use free gens; đã gắn nhãn không free")
     return _save_tag("không free")
 
 

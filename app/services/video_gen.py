@@ -5,6 +5,7 @@ import threading
 import time
 import os
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Optional, List, Dict
@@ -28,6 +29,67 @@ from app.services.microsoft_recovery import (
     click_microsoft_looks_good,
     has_microsoft_password_lockout,
 )
+
+def _send_reference_images(page, paths):
+    """Send files from the opened image picker only."""
+    button = page.get_by_role("button", name="Upload media", exact=True)
+    try:
+        button.wait_for(state="visible", timeout=5000)
+    except Exception:
+        # Some pickers use an unlabelled "+" tile with an image input inside the dialog.
+        image_input = page.locator('[role="dialog"]:visible input[type="file"][accept*="image/" i]:not([accept*="video/" i])')
+        if image_input.count() != 1:
+            raise RuntimeError("Không xác định được ô tải ảnh tham chiếu.")
+        image_input.set_input_files(paths)
+        return
+
+    with page.expect_file_chooser(timeout=10000) as opened:
+        button.click(timeout=10000)
+    chooser = opened.value
+    accepted = {item.strip().lower() for item in (chooser.element.get_attribute("accept") or "").split(",") if item.strip()}
+    image_extensions = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp", ".heic", ".heif"}
+    if accepted and "*/*" not in accepted and not (accepted & image_extensions) and not any(item.startswith("image/") for item in accepted):
+        raise RuntimeError("Ô tải tệp đang mở không nhận ảnh tham chiếu.")
+    chooser.set_files(paths)
+
+
+def _select_images_and_close_picker(page, cards, image_button, needed):
+    """Close the picker only after the requested images are marked or attached."""
+    card_states = """(cards, needed) => cards.slice(0, needed).map(card => {
+        const marked = '[aria-pressed="true"], [aria-selected="true"], [aria-checked="true"], '
+            + '[data-selected="true"], [data-state="selected"], [data-state="checked"]';
+        return card.matches(marked) || !!card.querySelector(marked + ', input:checked') ||
+            [...card.querySelectorAll('svg[class*="check" i]')].some(icon => icon.getClientRects().length);
+    })"""
+    # Some versions only expose selection through thumbnails next to the image button.
+    image_field = image_button.locator(
+        "xpath=ancestor::*[.//button[@aria-label='Preview' and @data-multiplier-field-action='true']]"
+        "[not(.//button[contains(@aria-label, 'reference video')])][1]"
+    )
+    previews = image_field.locator('button[aria-label="Preview"][data-multiplier-field-action="true"]:visible')
+    for index in range(needed):
+        states = cards.evaluate_all(card_states, needed)
+        if len(states) < needed:
+            raise RuntimeError(f"Thư viện chỉ có {len(states)}/{needed} ảnh.")
+        if all(states) or previews.count() == needed:
+            break
+        if not states[index]:
+            cards.nth(index).click(timeout=5000)
+
+    deadline = time.monotonic() + 5
+    while True:
+        marked_count = sum(cards.evaluate_all(card_states, needed))
+        attached_count = previews.count()
+        if marked_count == needed or attached_count == needed:
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Chưa xác nhận đủ {needed} ảnh (đã đánh dấu {marked_count}, đã gắn {attached_count}).")
+        page.wait_for_timeout(100)
+
+    close = page.get_by_role("button", name="Close assets picker", exact=True)
+    close.click(timeout=5000)
+    close.wait_for(state="hidden", timeout=5000)
+
 
 def _close_blank_tabs(context, keep_page=None):
     """Close stray about:blank/new-tab pages while preserving one useful browser tab."""
@@ -952,7 +1014,6 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
             # ── BƯỚC 2: Kiểm tra đã login chưa (Chờ giao diện load xong chữ 'Use free gens' hoặc nút 'Log In') ──
             is_logged_in = False
             try:
-                import re
                 # Vòng lặp chờ thông minh (tối đa 15 giây) để React load xong dữ liệu
                 for _ in range(30):
                     # CTA đăng nhập là dấu hiệu dứt khoát: các nút menu chung
@@ -1457,7 +1518,11 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                 if media_paths:
                     for path in media_paths:
                         if path and Path(path).exists():
-                            if Path(path).stem.endswith("_vid") or path.lower().endswith(('.mp4', '.mov', '.avi', '.webm', '.mkv')):
+                            stem = Path(path).stem
+                            if stem.endswith("_vid") or (
+                                not re.search(r"_img\d+$", stem)
+                                and Path(path).suffix.lower() in {'.mp4', '.mov', '.avi', '.webm', '.mkv', '.m4v', '.mpeg', '.mpg', '.3gp'}
+                            ):
                                 videos_to_upload.append(path)
                             else:
                                 images_to_upload.append(path)
@@ -1590,208 +1655,18 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                     return removed
 
                 def upload_and_select(pg, btn_aria_label, file_paths):
-                    print(f"--- B?t d?u upload cho {btn_aria_label}, s? lu?ng file: {len(file_paths)}")
-                    if not file_paths: return
+                    if not file_paths:
+                        return
                     try:
-                        # 1. Click vào thẻ mở bảng Upload media (Ảnh hoặc Video)
-                        is_video = "video" in btn_aria_label.lower() or "edit" in btn_aria_label.lower() or "motion" in btn_aria_label.lower()
-                        if is_video:
-                            raise RuntimeError(
-                                "Không dùng luồng upload trực tiếp trong Create Video; "
-                                "hãy gọi upload_video_through_edit_mode."
-                            )
-
-                        # Danh sách selector chuẩn xác 100% dựa trên cấu trúc DOM của cả Modal LITE và VIP
-                        if is_video:
-                            btn_selectors = [
-                                'button[aria-label="Add a reference video to edit"]',
-                                'button[aria-label="Add a reference video to extract motion"]',
-                                'button[aria-label*="reference video" i]',
-                            ]
-                            text_keywords = ["Add a reference video"]
-                        else:
-                            btn_selectors = [
-                                'button[aria-label="Add reference images"]',
-                                'button[aria-label*="reference images" i]',
-                            ]
-                            text_keywords = ["Add your characters", "Add reference images"]
-
-                        combined_selector = ", ".join(btn_selectors)
-                        print(f"  -> Đang tìm nút mở bảng upload ({'Video' if is_video else 'Ảnh'})...")
-
-                        # BƯỚC 1: Chờ nút xuất hiện trên trang
-                        btn_found = False
-                        for round_idx in range(4):
-                            try:
-                                loc = pg.locator(combined_selector).first
-                                if loc.count() > 0:
-                                    btn_found = True
-                                    break
-                            except Exception: pass
-
-                            # Kiểm tra nếu đang ở nhầm trang (ví dụ pricing)
-                            if "pricing" in pg.url or "genjutsu" not in pg.url:
-                                print(f"  -> Đang ở nhầm trang ({pg.url}), quay lại trang tạo video...")
-                                pg.goto(video_model_url, timeout=30000)
-                                pg.wait_for_load_state("domcontentloaded")
-                            pg.wait_for_timeout(1500)
-
-                        if not btn_found:
-                            print(f"  -> Chưa thấy nút '{btn_aria_label}', tải lại trang...")
-                            pg.reload(timeout=30000)
-                            pg.wait_for_load_state("domcontentloaded")
-                            pg.wait_for_timeout(3000)
-
-                        # BƯỚC 2: Click nút mở bảng upload (dùng cả JS evaluate lẫn Playwright click)
-                        card_clicked = False
-                        try:
-                            card_clicked = pg.evaluate("""(isVideo) => {
-                                let b = null;
-                                if (isVideo) {
-                                    b = document.querySelector('button[aria-label="Add a reference video to edit"]') ||
-                                        document.querySelector('button[aria-label="Add a reference video to extract motion"]') ||
-                                        document.querySelector('button[aria-label*="reference video"]');
-                                } else {
-                                    b = document.querySelector('button[aria-label="Add reference images"]') ||
-                                        document.querySelector('button[aria-label*="reference image"]');
-                                }
-                                if (!b) {
-                                    const all = Array.from(document.querySelectorAll('div, span'));
-                                    const targetText = isVideo ? 'Add a reference video' : 'Add your characters';
-                                    const el = all.find(d => d.innerText && d.innerText.includes(targetText));
-                                    if (el) {
-                                        const container = el.closest('div.relative') || el.closest('fieldset') || el.parentElement;
-                                        if (container) {
-                                            b = container.querySelector('button[aria-label]') || container.querySelector('button') || el;
-                                        }
-                                    }
-                                }
-                                if (b) {
-                                    b.scrollIntoView({behavior: 'instant', block: 'center'});
-                                    b.click();
-                                    return true;
-                                }
-                                return false;
-                            }""", is_video)
-                            if card_clicked:
-                                print(f"  -> Đã click nút mở bảng upload ({'Video' if is_video else 'Ảnh'}) qua JS")
-                        except Exception as js_e:
-                            print(f"  -> JS click mở bảng upload: {js_e}")
-
-                        try:
-                            loc = pg.locator(combined_selector).first
-                            if loc.count() > 0:
-                                loc.scroll_into_view_if_needed(timeout=2000)
-                                loc.click(timeout=3000, force=True)
-                                print(f"  -> Đã click nút mở bảng upload ({'Video' if is_video else 'Ảnh'}) qua Locator")
-                                card_clicked = True
-                        except Exception: pass
-
-                        if not card_clicked:
-                            # Fallback click qua text keyword
-                            for kw in text_keywords:
-                                try:
-                                    t_loc = pg.locator(f'text="{kw}"').first
-                                    if t_loc.count() > 0:
-                                        t_loc.click(timeout=3000, force=True)
-                                        print(f"  -> Đã click qua text '{kw}'")
-                                        card_clicked = True
-                                        break
-                                except Exception: pass
-
-                        # Đợi bảng chọn Media bung ra
-                        pg.wait_for_timeout(1500)
+                        image_card = pg.get_by_role("button", name=re.compile(
+                            r"^(?:Add (?:a |your )?reference images?|Add your characters)$", re.I
+                        ))
+                        image_card.click(timeout=12000)
+                        handle_media_upload_modal(pg)
+                        _send_reference_images(pg, file_paths)
+                        pg.wait_for_timeout(1000)
                         handle_media_upload_modal(pg)
 
-                        # BƯỚC 3: Tìm nút "Upload media" trong bảng chọn vừa mở
-                        upload_btn = pg.locator('button[aria-label="Upload media"], button:has-text("Upload media")').last
-                        try:
-                            if not upload_btn.is_visible():
-                                print("  -> Chưa thấy nút 'Upload media', thử click lại nút mở bảng...")
-                                pg.evaluate("""(isVideo) => {
-                                    let b = isVideo ? 
-                                        (document.querySelector('button[aria-label="Add a reference video to edit"]') || document.querySelector('button[aria-label="Add a reference video to extract motion"]')) :
-                                        document.querySelector('button[aria-label="Add reference images"]');
-                                    if (b) {
-                                        b.scrollIntoView({behavior: 'instant', block: 'center'});
-                                        b.click();
-                                    }
-                                }""", is_video)
-                                pg.wait_for_timeout(1500)
-                                handle_media_upload_modal(pg)
-                        except Exception: pass
-
-                        try:
-                            upload_btn.wait_for(state="visible", timeout=10000)
-                        except Exception:
-                            # Fallback UI mới: nút '+' trong grid (không có text)
-                            grid_add_btn = pg.locator('div[style*="grid-template-columns"] button').first
-                            try:
-                                grid_add_btn.wait_for(state="visible", timeout=5000)
-                                print("  -> Thấy nút '+' trong grid, dùng nút này để upload...")
-                                upload_btn = grid_add_btn
-                            except Exception: pass
-
-                        # BƯỚC 4: Tải file lên thông qua File Chooser
-                        file_sent = False
-                        for fc_attempt in range(2):
-                            try:
-                                with pg.expect_file_chooser(timeout=6000) as fc_info:
-                                    upload_btn.click(timeout=5000, force=True)
-                                fc_info.value.set_files(file_paths)
-                                pg.wait_for_timeout(1000)
-                                handle_media_upload_modal(pg)
-                                file_sent = True
-                                print(f"  -> Tải file lên thành công qua file chooser (Lần {fc_attempt+1})!")
-                                break
-                            except Exception as fc_err:
-                                print(f"  -> expect_file_chooser lần {fc_attempt+1}: {fc_err}")
-                                handle_media_upload_modal(pg)
-                                pg.wait_for_timeout(1000)
-
-                        if not file_sent:
-                            # Fallback set_input_files trực tiếp qua input[type=file]
-                            try:
-                                f_inputs = pg.locator('input[type="file"]')
-                                if f_inputs.count() > 0:
-                                    f_inputs.last.set_input_files(file_paths)
-                                    pg.wait_for_timeout(1000)
-                                    handle_media_upload_modal(pg)
-                                    file_sent = True
-                                    print("  -> Đã set_input_files trực tiếp qua input[type=file]!")
-                            except Exception as inp_err:
-                                print(f"  -> Set input[type=file] fallback lỗi: {inp_err}")
-
-                        if not file_sent:
-                            raise Exception(f"Không thể mở file chooser để tải {btn_aria_label} lên!")
-                    
-                        # CỰC KỲ QUAN TRỌNG: Với Video, popup "Edit reference" hiện ra ngay lúc tải lên để bắt Confirm trước!
-                        if "video" in btn_aria_label.lower():
-                            print("  -> Tải Video: Đang chờ popup Edit reference và nút Confirm xuất hiện...")
-                            pg.wait_for_timeout(2000) # Đợi animation của popup
-                            try:
-                                confirm_btn = pg.locator('button:has-text("Confirm"):visible').last
-                                # Thử đợi tối đa 8 giây
-                                try:
-                                    confirm_btn.wait_for(state="visible", timeout=8000)
-                                except:
-                                    pass
-                            
-                                if confirm_btn.is_visible():
-                                    print("  -> Thấy nút Confirm của Edit reference, tiến hành bấm...")
-                                    confirm_btn.click(timeout=3000, force=True)
-                                    pg.wait_for_timeout(2000) # Đợi popup đóng
-                                else:
-                                    print("  -> Vẫn chưa thấy nút Confirm bằng Locator, thử dùng JS để click Confirm...")
-                                    pg.evaluate("""() => {
-                                        const btns = Array.from(document.querySelectorAll('button'));
-                                        const confirmBtn = btns.find(b => b.innerText && b.innerText.includes('Confirm'));
-                                        if (confirmBtn) confirmBtn.click();
-                                    }""")
-                                    pg.wait_for_timeout(2000)
-                            except Exception as inner_e:
-                                print(f"  -> Lỗi trong quá trình tìm nút Confirm: {inner_e}")
-                        
                         # 3. Chờ quá trình upload xong (Mất chữ Uploading...)
                         try:
                             uploading_indicator = pg.locator('text="Uploading..."').first
@@ -1800,8 +1675,6 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                                 uploading_indicator.wait_for(state="visible", timeout=4000)
                                 print("  -> Đang tải file lên (Uploading...), vui lòng chờ...")
                             except:
-                                if "video" in btn_aria_label.lower():
-                                    print("  -> CẢNH BÁO: Không thấy chữ Uploading hiện ra sau khi Confirm! Có thể click Confirm trượt hoặc lỗi.")
                                 pass
                     
                             # Đợi nó biến mất (Tối đa 2 phút)
@@ -1831,7 +1704,7 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                         print(f"  -> Đang chọn {needed} file vừa upload...")
 
                         # 4.1 Đợi thư viện HIỂN THỊ ĐỦ số card vừa upload (tối đa ~30s)
-                        items = pg.locator('div[data-assets-picker-selectable-card="true"]')
+                        items = pg.locator('div[data-assets-picker-selectable-card="true"]:visible:not(:has(video))')
                         count = 0
                         for _wait_round in range(20):
                             try:
@@ -1847,7 +1720,7 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                             pg.wait_for_timeout(1200)
                         if count == 0:
                             # Thử locator khác nếu UI thay đổi
-                            items = pg.locator('button:has(img), div[role="button"]:has(img), div[role="button"]:has(video), img[alt="Asset"]')
+                            items = pg.locator('[role="dialog"]:visible :is(button, [role="button"]):has(img):not(:has(video))')
                             try:
                                 count = items.count()
                             except Exception:
@@ -1857,140 +1730,9 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                             # CHƯA ĐỦ card → không chọn dối; raise cho master loop reload + làm lại
                             raise Exception(f"ReloadRequired: Thư viện chỉ hiển thị {count}/{needed} file sau khi upload")
                 
-                        # 4.2 Kiểm tra trạng thái "đang được chọn" của card thứ i
-                        def _card_is_selected(i):
-                            try:
-                                return bool(pg.evaluate("""(idx) => {
-                                    const cards = document.querySelectorAll('div[data-assets-picker-selectable-card="true"]');
-                                    const el = cards[idx];
-                                    if (!el) return false;
-                                    const st = el.getAttribute('data-state');
-                                    if (st === 'selected' || st === 'checked') return true;
-                                    if (el.getAttribute('aria-pressed') === 'true') return true;
-                                    if (el.getAttribute('aria-selected') === 'true') return true;
-                                    if (el.getAttribute('data-selected') === 'true') return true;
-                                    if (el.querySelector('svg.lucide-check, svg[class*="check" i]')) return true;
-                                    return false;
-                                }""", i))
-                            except Exception:
-                                return False
+                        _select_images_and_close_picker(pg, items, image_card, needed)
+                        print(f"  -> Đã chọn đủ {needed} ảnh và đóng bảng chọn ảnh.")
 
-                        def _any_selection_marker():
-                            try:
-                                return bool(pg.evaluate("""() => {
-                                    const cards = document.querySelectorAll('div[data-assets-picker-selectable-card="true"]');
-                                    for (const el of cards) {
-                                        const st = el.getAttribute('data-state');
-                                        if (st === 'selected' || st === 'checked') return true;
-                                        if (el.getAttribute('aria-pressed') === 'true') return true;
-                                        if (el.getAttribute('aria-selected') === 'true') return true;
-                                        if (el.getAttribute('data-selected') === 'true') return true;
-                                        if (el.querySelector('svg.lucide-check, svg[class*="check" i]')) return true;
-                                    }
-                                    return false;
-                                }"""))
-                            except Exception:
-                                return False
-
-                        def _click_card(i):
-                            # 1. Playwright click
-                            try:
-                                items.nth(i).click(timeout=800, force=True)
-                            except Exception: pass
-                            # 2. JS click
-                            try:
-                                pg.evaluate(f"""() => {{
-                                    const els = document.querySelectorAll('div[data-assets-picker-selectable-card="true"]');
-                                    if (els[{i}]) els[{i}].click();
-                                }}""")
-                            except Exception: pass
-                            # 3. Rê chuột và click vật lý
-                            try:
-                                box = items.nth(i).bounding_box(timeout=500)
-                                if box:
-                                    pg.mouse.move(box["x"] + box["width"]/2, box["y"] + box["height"]/2)
-                                    pg.mouse.down()
-                                    pg.wait_for_timeout(50)
-                                    pg.mouse.up()
-                            except Exception: pass
-
-                        # 4.3 Click chọn từng card + XÁC NHẬN từng card được chọn thật sự
-                        marker_mode = _any_selection_marker()  # UI có phơi marker "đang chọn" không?
-                        selected_cnt = 0
-                        for _sel_round in range(4):
-                            round_selected = 0
-                            for i in range(min(needed, count)):
-                                if marker_mode and _card_is_selected(i):
-                                    round_selected += 1  # card này đã được chọn sẵn
-                                    continue
-                                _click_card(i)
-                                pg.wait_for_timeout(350)
-                                handle_media_upload_modal(pg)
-                                if not marker_mode:
-                                    marker_mode = _any_selection_marker()
-                                if (not marker_mode) or _card_is_selected(i):
-                                    round_selected += 1
-                                    print(f"  -> Đã chọn card {i+1}/{needed}")
-                            selected_cnt = round_selected
-                            print(f"  -> Vòng chọn {_sel_round+1}: {selected_cnt}/{needed} card đã được xác nhận chọn.")
-                            if selected_cnt >= needed:
-                                break
-                            if not marker_mode:
-                                # UI không có marker chọn: chỉ click 1 vòng, click lại có thể bị toggle bỏ chọn
-                                break
-                            pg.wait_for_timeout(1200)
-
-                        if marker_mode and selected_cnt < needed:
-                            # ⚠ CHƯA CHỌN ĐỦ → TUYỆT ĐỐI không bấm Select/Add, không sang bước video.
-                            # Raise để master loop reload trang và làm lại cả ảnh + video từ đầu.
-                            raise Exception(f"ReloadRequired: Chỉ chọn được {selected_cnt}/{needed} file trong thư viện")
-                    
-                        # Xử lý popup Media upload agreement có thể hiện ra sau khi click chọn file
-                        handle_media_upload_modal(pg)
-                        
-                        # 4.5. Nếu có nút Select / Apply / Add ở dưới cùng để xác nhận chọn file, thì bấm nó
-                        try:
-                            select_btn = pg.locator('button:has-text("Select"):visible, button:has-text("Apply"):visible, button:has-text("Add"):visible').first
-                            if select_btn.is_visible(timeout=10000):
-                                print("  -> Thấy nút Select/Apply/Add sau khi chọn file, tiến hành bấm...")
-                                select_btn.click(timeout=2000, force=True)
-                                pg.wait_for_timeout(1000)
-                        except: pass
-                        
-                        # 5. Tắt modal upload bằng nút X (nếu có, thường dành cho tải ảnh)
-                        try:
-                            close_btn = pg.locator('button[aria-label="Close"], button svg.lucide-x').first
-                            if close_btn.is_visible(timeout=2000):
-                                print("  -> Đóng bảng upload media (bằng nút X)...")
-                                close_btn.click()
-                                pg.wait_for_timeout(1000)
-                        except: pass
-                        
-                        # Xử lý popup Media upload agreement lần cuối trước khi sang bước sau
-                        handle_media_upload_modal(pg)
-
-                        # 4.6 XÁC NHẬN TRÊN FORM CHÍNH (chỉ bước ảnh): phải thấy ĐỦ N ảnh
-                        # reference đã được gắn (mỗi ảnh có nút Remove) mới coi như xong,
-                        # rồi mới được chuyển sang bước tải video.
-                        if not is_video:
-                            try:
-                                remove_cnt = pg.evaluate("""() => {
-                                    let n = 0;
-                                    document.querySelectorAll('button[aria-label]').forEach(b => {
-                                        const lb = (b.getAttribute('aria-label') || '').toLowerCase();
-                                        if (lb.includes('remove') && !lb.includes('video') && b.offsetParent !== null) n++;
-                                    });
-                                    return n;
-                                }""")
-                                print(f"  -> Form chính đang có {remove_cnt} ảnh reference đã gắn (kỳ vọng {needed}).")
-                                # Chỉ chặn khi UI có nút Remove mà thiếu ảnh (nếu UI không có nút
-                                # remove có nhãn thì bỏ qua để không chặn oan)
-                                if remove_cnt and remove_cnt < needed:
-                                    raise Exception(f"ReloadRequired: Form chỉ gắn được {remove_cnt}/{needed} ảnh sau khi chọn")
-                            except Exception as e:
-                                if "ReloadRequired" in str(e):
-                                    raise
-                                print(f"  -> Bỏ qua kiểm tra nút Remove trên form: {e}")
 
                     except Exception as e:
                         print(f"Lỗi upload {btn_aria_label}: {e}")
@@ -2026,24 +1768,31 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                         print("  -> Đã xác nhận hai mục trong Media upload agreement.", flush=True)
                         return True
 
-                    # Chuyển sang tab Edit Video rồi mở đúng công cụ "Make targeted changes".
-                    edit_tab = pg.locator('div.border-b-2.whitespace-nowrap').filter(
-                        has_text="Edit Video"
-                    ).first
-                    edit_tab.wait_for(state="visible", timeout=15000)
-                    edit_tab.click(timeout=5000, force=True)
-                    pg.wait_for_timeout(1200)
-                    print("  -> Đã mở tab Edit Video.", flush=True)
+                    # Mở đúng thẻ công cụ sidebar như giao diện mới. Dò theo cả
+                    # tiêu đề và mô tả trong text của button, không phụ thuộc
+                    # accessible name do React/Base UI dựng.
+                    edit_tool = pg.locator("button:visible").filter(
+                        has_text=re.compile(r"Edit Video", re.I)
+                    ).filter(
+                        has_text=re.compile(r"Make targeted changes", re.I)
+                    ).last
+                    edit_tool.wait_for(state="visible", timeout=20000)
+                    edit_tool.scroll_into_view_if_needed(timeout=5000)
+                    edit_tool.click(timeout=8000, force=True)
+                    print("  -> Đã bấm nút sidebar Edit Video / Make targeted changes.", flush=True)
 
-                    edit_tool = pg.locator("button").filter(has_text="Make targeted changes").first
-                    try:
-                        edit_tool.wait_for(state="visible", timeout=5000)
-                        edit_tool.click(timeout=5000, force=True)
-                    except Exception:
-                        pg.get_by_text("Make targeted changes", exact=True).last.click(
-                            timeout=5000, force=True
-                        )
-                    print("  -> Đã chọn Edit Video / Make targeted changes.", flush=True)
+                    # HTML hiện tại dùng button[role=tab] với text "Edit video".
+                    edit_tab = pg.locator('button[role="tab"]:visible').filter(
+                        has_text=re.compile(r"^\s*Edit video\s*$", re.I)
+                    ).last
+                    edit_tab.wait_for(state="visible", timeout=25000)
+                    edit_tab.scroll_into_view_if_needed(timeout=5000)
+                    if edit_tab.get_attribute("aria-selected") != "true":
+                        edit_tab.click(timeout=8000, force=True)
+                        pg.wait_for_timeout(300)
+                    if edit_tab.get_attribute("aria-selected") != "true":
+                        raise RuntimeError("Đã thấy tab Edit video nhưng bấm không chuyển được tab")
+                    print("  -> Đã bấm và xác nhận tab role=tab Edit video.", flush=True)
 
                     add_video = pg.locator('button[aria-label="Add a video to edit"]').last
                     add_video.wait_for(state="visible", timeout=15000)
@@ -2106,9 +1855,9 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                     pg.wait_for_timeout(800)
 
                     # Quay lại Create Video, mở ô reference video và dùng đúng asset video mới nhất.
-                    create_tab = pg.locator('div.border-b-2.whitespace-nowrap').filter(
-                        has_text="Create Video"
-                    ).first
+                    create_tab = pg.get_by_role(
+                        "tab", name=re.compile(r"^Create video$", re.I)
+                    ).last
                     create_tab.wait_for(state="visible", timeout=15000)
                     create_tab.click(timeout=5000, force=True)
                     print("  -> Đã quay lại tab Create Video.", flush=True)
@@ -2269,13 +2018,6 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                             # -> Đảo ngược list trước khi upload để kết quả cuối đúng thứ tự gốc (1,2,3)
                             upload_and_select(page, "Add reference images", list(reversed(images_to_upload)))
                     
-                            # Đóng popup Media picker (bằng Escape hoặc bấm ra ngoài) để giao diện hiển thị rõ nút tải video
-                            try:
-                                page.keyboard.press("Escape")
-                                page.wait_for_timeout(500)
-                                page.mouse.click(10, 10)
-                                page.wait_for_timeout(500)
-                            except: pass
                             images_uploaded = True
                             break # Thành công thì thoát loop ảnh
                         except Exception as e:

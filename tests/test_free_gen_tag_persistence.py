@@ -17,6 +17,18 @@ from app.manager import ProfileManager
 from app.models import Profile
 
 class FreeGenTagPersistenceTests(unittest.TestCase):
+    def test_missing_controls_do_not_replace_known_free_gen_with_gift(self):
+        import app.api.profiles as api
+        page = Mock(url="https://higgsfield.ai/ai/video?model=genjutsu")
+        with patch.object(api, "manager") as manager, \
+             patch.object(api, "navigate_higgsfield"), \
+             patch.object(api, "read_free_gens", return_value=None), \
+             patch.object(api, "has_seedance_free_seconds_offer", return_value=True) as gift:
+            manager.get_profile.return_value.notes = "free gen 1 720p"
+            self.assertEqual(api.check_free_gen_full_flow(page, "test"), "free gen 1 720p")
+            gift.assert_not_called()
+            manager.update_notes.assert_not_called()
+
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory(prefix="test_pm_")
         self.data_dir = Path(self.temp_dir.name)
@@ -105,11 +117,13 @@ class FreeGenTagPersistenceTests(unittest.TestCase):
                 mock_page.url = "https://higgsfield.ai/ai/video?model=genjutsu"
                 
                 with patch.object(profiles_api, "read_free_gens", return_value={"count": 1, "disabled": False}), \
-                     patch.object(profiles_api, "has_seedance_free_seconds_offer", return_value=False), \
+                     patch.object(profiles_api, "has_seedance_free_seconds_offer", return_value=True) as gift, \
                      patch.object(profiles_api, "read_quality", return_value="720p"):
                     
                     res = profiles_api.check_free_gen_full_flow(mock_page, "test-p1")
-                    self.assertTrue(res)
+                    self.assertEqual(res, "free gen 1 720p")
+                    gift.assert_not_called()
+                    mock_page.reload.assert_not_called()
                     
                     # Kiểm tra notes đã được lưu vào profile trên đĩa
                     disk_data = json.loads(self.profiles_file.read_text(encoding="utf-8"))

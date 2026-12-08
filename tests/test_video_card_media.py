@@ -58,7 +58,11 @@ class VideoCardTest(unittest.TestCase):
                 page.locator("#imgInputMulti_1").set_input_files(files)
                 thumbs = page.locator("#imgMultiGallery_1 .multi-img-thumb")
                 self.assertEqual(thumbs.count(), 2)
-                self.assertEqual(page.locator("#videoUploadName_1").inner_text(), "clip.mov")
+                self.assertEqual(page.locator("#videoInputUpload_1").evaluate("el => el.files.length"), 0)
+                profiles[0]["notes"] = "free gen 1 720p"
+                page.evaluate("loadProfiles()")
+                self.assertIn("free gen 1 720p", page.locator("#videoProfileTag_1").inner_text())
+                self.assertEqual(page.locator('#profilesGrid [title="Click để chỉnh sửa Tag"]').first.inner_text(), "free gen 1 720p")
                 zones = page.locator("#vform_1 .img-drop-zone")
                 drops = [
                     [{"name": "C.png", "type": "image/png", "content": "third"},

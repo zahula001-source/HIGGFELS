@@ -381,16 +381,17 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.close_profile.assert_not_called()
         self.assertIn("theo yêu cầu", self.output.getvalue())
 
-    def test_seedance_offer_after_login_takes_priority_and_closes_chrome(self):
+    def test_seedance_offer_after_both_models_miss_and_closes_chrome(self):
         self.api.has_seedance_free_seconds_offer.return_value = True
+        self.api.read_free_gens.return_value = None
         self.page.goto = Mock(wraps=self.page.goto)
         self.start_signup(keep_open=True)
 
         self.run_worker()
 
         self.api.has_seedance_free_seconds_offer.assert_called_once_with(self.page)
-        self.api.read_free_gens.assert_called_once_with(self.page, timeout_ms=4000)
-        self.assertFalse(any("genjutsu-lite" in call.args[0] for call in self.page.goto.call_args_list))
+        self.assertEqual(self.api.read_free_gens.call_count, 4)
+        self.assertEqual(self.page.goto.call_args_list[-1].args[0], VIDEO_URL)
         self.assertEqual(self.profile.notes, "seedance 2.5-60s")
         self.close_profile.assert_called_once_with(self.profile.id)
 
@@ -450,6 +451,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
 
     def test_check_free_gen_falls_back_to_genjutsu_lite(self):
         self.page.recover_otp = False
+        self.api.has_seedance_free_seconds_offer.return_value = True
         self.api.read_free_gens.side_effect = [
             None,
             None,
@@ -459,7 +461,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.start_signup(keep_open=False)
         self.run_worker()
         self.assertEqual(self.api.read_free_gens.call_count, 3)
-        self.api.has_seedance_free_seconds_offer.assert_called_once_with(self.page)
+        self.api.has_seedance_free_seconds_offer.assert_not_called()
         self.assertEqual(self.profile.notes, "free gen 1 720p lite")
         self.close_profile.assert_called_once_with(self.profile.id)
 
@@ -479,13 +481,13 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.close_profile.assert_not_called()
         self.playwright.stop.assert_not_called()
 
-    def test_manual_open_checks_both_models_when_gift_is_absent_and_keeps_chrome(self):
+    def test_manual_open_stops_at_first_free_gen_and_keeps_chrome(self):
         self.page.recover_otp = False
         self.page.reload = Mock()
         self.start_signup(manual_open=True)
         self.run_worker()
-        self.assertEqual(self.api.read_free_gens.call_count, 2)
-        self.assertEqual(self.page.url, VIDEO_URL + "-lite")
+        self.assertEqual(self.api.read_free_gens.call_count, 1)
+        self.assertEqual(self.page.url, VIDEO_URL)
         self.assertEqual(self.profile.notes, "free gen 1 480p")
         self.page.reload.assert_not_called()
         self.close_profile.assert_not_called()
@@ -504,7 +506,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.close_profile.assert_not_called()
         self.playwright.stop.assert_not_called()
 
-    def test_manual_open_returns_to_genjutsu_before_checking_lite(self):
+    def test_manual_open_returns_to_genjutsu_for_first_check(self):
         self.page.recover_otp = False
         self.page.reload = Mock()
         self.page.goto = Mock()
@@ -516,8 +518,8 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.page.wait_for_url = leave_video
         self.start_signup(manual_open=True)
         self.run_worker()
-        self.assertEqual(self.api.read_free_gens.call_count, 2)
-        self.assertEqual([call.args[0] for call in self.page.goto.call_args_list], [VIDEO_URL, VIDEO_URL + "-lite"])
+        self.assertEqual(self.api.read_free_gens.call_count, 1)
+        self.assertEqual([call.args[0] for call in self.page.goto.call_args_list], [VIDEO_URL])
         self.page.reload.assert_not_called()
         self.close_profile.assert_not_called()
 
@@ -545,7 +547,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
             self.start_signup(keep_open=False)
         self.run_worker()
         self.thread.start.assert_called_once()
-        self.assertEqual(self.api.read_free_gens.call_count, 2)
+        self.assertEqual(self.api.read_free_gens.call_count, 1)
         self.close_profile.assert_not_called()
 
     def test_manual_open_check_error_still_keeps_chrome(self):
@@ -609,7 +611,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.assertTrue(req.keep_open_after_check)
         self.start_signup(keep_open=False)
         self.run_worker()
-        self.assertEqual(self.api.read_free_gens.call_count, 4)
+        self.assertEqual(self.api.read_free_gens.call_count, 2)
         self.close_profile.assert_not_called()
 
     def test_manual_session_protection_expires_for_a_different_runner(self):
@@ -628,7 +630,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.start_signup(manual_open=True)
         self.run_worker()
         self.page.close.assert_not_called()
-        self.assertEqual([call.args[0] for call in self.api.read_free_gens.call_args_list], [second_page, second_page])
+        self.assertEqual([call.args[0] for call in self.api.read_free_gens.call_args_list], [second_page])
         self.close_profile.assert_not_called()
 
     def test_regular_signup_still_closes_old_tab_when_switching(self):
@@ -709,9 +711,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.start_signup(keep_open=False)
         self.run_worker()
         self.api.handle_quiz_step.assert_called_once()
-        self.page.goto.assert_called_once_with(
-            VIDEO_URL + "-lite", wait_until="domcontentloaded", timeout=30000
-        )
+        self.page.goto.assert_not_called()
         self.assertEqual(self.profile.notes, 'free gen 1 480p')
         self.close_profile.assert_called_once_with(self.profile.id)
 

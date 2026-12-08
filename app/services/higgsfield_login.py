@@ -85,8 +85,8 @@ def wait_video_login_state(page, timeout_ms=8000):
     return None
 
 
-def read_free_gens(page, timeout_ms=30000, immediate=False):
-    """Read the free-generation switch after login without changing its state.
+def read_free_gens(page, timeout_ms=30000, immediate=False, *, enable=True):
+    """Read remaining free generations. Pass enable=False for a read-only check.
 
     The video editor renders this control asynchronously, so it may appear
     several seconds after the authenticated page and can use a slightly
@@ -95,31 +95,49 @@ def read_free_gens(page, timeout_ms=30000, immediate=False):
     import time
     import re
     deadline = time.monotonic() + timeout_ms / 1000
+    uncounted = None
     while immediate or time.monotonic() < deadline:
         try:
-            result = page.evaluate(r"""() => {
+            result = page.evaluate(r"""readOnly => {
                 const visible = el => !!el && !!el.getClientRects().length &&
-                    getComputedStyle(el).visibility !== 'hidden';
-                const control = document.querySelector('[data-generation-free-gens="true"]');
-                const switches = [...document.querySelectorAll('[role="switch"]')].filter(visible);
-                const sw = control?.querySelector('[role="switch"]') || switches.find(el => {
+                    getComputedStyle(el).visibility !== 'hidden' && !el.closest('[aria-hidden="true"]');
+                if (readOnly) {
+                    // A compact allowance badge can replace the switch in the editor.
+                    const badge = /^(?:use\s+)?free\s+gen(?:eration)?s?\s*[:(]?\s*(\d+)\s*\)?\s*[-·–|,]?\s*(480|720)\s*p?$/i;
+                    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+                    while (walker.nextNode()) {
+                        if (!/\bfree\b/i.test(walker.currentNode.data)) continue;
+                        let el = walker.currentNode.parentElement;
+                        if (!el || !visible(el) || el.closest('script, style, textarea, [contenteditable="true"], [role="textbox"]')) continue;
+                        for (let level = 0; el && level < 4; level++, el = el.parentElement) {
+                            if (el.textContent.length > 120) break;
+                            const match = badge.exec(el.innerText?.trim());
+                            if (match) return {count: Number(match[1]), quality: match[2] + 'p', disabled: false};
+                        }
+                    }
+                }
+                const switches = [...document.querySelectorAll(readOnly
+                    ? '[role="switch"], input[type="checkbox"], [role="checkbox"]' : '[role="switch"]')].filter(visible);
+                const sw = switches.find(el => el.closest('[data-generation-free-gens="true"]')) || switches.find(el => {
                     const label = el.getAttribute('aria-label') || '';
-                    const text = el.innerText || el.textContent || '';
+                    const text = el.labels?.length ? [...el.labels].map(label => label.innerText).join(' ') : el.innerText || el.textContent || '';
                     return /use\s+free\s+generations|use\s+free\s+gens/i.test(`${label} ${text}`);
                 });
                 if (!sw || !visible(sw)) return null;
-                const checkbox = control?.querySelector('input[type="checkbox"]');
-                const countText = control?.querySelector('[aria-live]')?.textContent?.trim() ||
-                    (control?.innerText || control?.textContent || '').replace(/\s+/g, ' ');
+                const control = sw.closest('[data-generation-free-gens="true"]') || sw.parentElement;
+                const group = control === document.body ? sw : control;
+                const checkbox = group.querySelector('input[type="checkbox"]');
+                const badge = [...group.querySelectorAll('[aria-live]')].find(visible);
+                const countText = [badge?.innerText, group.innerText, sw.getAttribute('aria-label')].filter(Boolean).join(' ');
                 return {
                     enabled: sw.getAttribute('aria-checked') === 'true' ||
                         sw.hasAttribute('data-checked') || sw.getAttribute('data-state') === 'checked' ||
                         !!checkbox?.checked,
                     disabled: !!sw.disabled || sw.getAttribute('aria-disabled') === 'true' ||
                         !!checkbox?.disabled,
-                    countText
+                    countText, badgeText: badge?.innerText?.trim()
                 };
-            }""")
+            }""", not enable)
         except Exception:
             if immediate:
                 return None
@@ -128,12 +146,23 @@ def read_free_gens(page, timeout_ms=30000, immediate=False):
 
         if result is not None and result.get('count') is None:
             count_text = result.get('countText') or ''
-            match = re.search(r'(\d+)\s+left\b', count_text, re.IGNORECASE)
+            match = re.search(r'\b(\d+)\s+(?:left|remaining)\b', count_text, re.IGNORECASE)
             if not match:
-                match = re.search(r'use\s+free\s+gens?\s*(\d+)', count_text, re.IGNORECASE)
+                match = re.search(r'\b(\d+)\s+free\s+gen(?:eration)?s?\b', count_text, re.IGNORECASE)
+            if not match:
+                match = re.search(r'\b(?:use\s+)?free\s+gen(?:eration)?s?\s*[:(]?\s*(\d+)\b(?!\s*p\b)', count_text, re.IGNORECASE)
+            if not match:
+                match = re.fullmatch(r'(\d+)', result.get('badgeText') or '')
             result['count'] = int(match.group(1)) if match else None
         if immediate:
             return result
+        if not enable and result is not None:
+            if result.get('count') is not None or result.get('disabled'):
+                return result
+            # The switch can render before the remaining-count badge.
+            uncounted = result
+            page.wait_for_timeout(250)
+            continue
         if result is not None and not result.get('enabled') and not result.get('disabled') and result.get('count') != 0:
             try:
                 page.locator(
@@ -148,25 +177,25 @@ def read_free_gens(page, timeout_ms=30000, immediate=False):
         if result is not None:
             return result
         page.wait_for_timeout(250)
-    return None
+    return uncounted
 
 
 def read_quality(page, timeout_ms=6000, immediate=False):
     """Read the selected Quality value (480p/720p) after the editor renders."""
-    import re
     import time
     deadline = time.monotonic() + timeout_ms / 1000
     while immediate or time.monotonic() < deadline:
         try:
             value = page.evaluate(r"""() => {
                 const nodes = [...document.querySelectorAll(
-                    'button[aria-label="Quality"], [role="button"], button, div.rounded-xl'
+                    '[aria-label^="Quality" i], [role="button"], button, div.rounded-xl'
                 )].filter(el => !!el.getClientRects().length);
                 for (const el of nodes) {
                     const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-                    if (!/^Quality\b/i.test(text) && el.getAttribute('aria-label') !== 'Quality') continue;
-                    if (/720\s*p?/i.test(text)) return '720p';
-                    if (/480\s*p?/i.test(text)) return '480p';
+                    const label = el.getAttribute('aria-label') || '';
+                    if (!/^Quality\b/i.test(text) && !/^Quality\b/i.test(label)) continue;
+                    const resolution = (text + ' ' + label).match(/\b(720|480)\s*p?\b/i);
+                    if (resolution) return resolution[1] + 'p';
                 }
                 return '';
             }""")
