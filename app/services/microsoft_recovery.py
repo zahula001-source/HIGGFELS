@@ -165,6 +165,8 @@ def _extract_microsoft_code(text: str) -> Optional[str]:
         r"security\s+code(?:\s+is)?\s*[:：]?\s*(?:<[^>]+>)*\s*(\d{6,8})\b",
         # Tiếng Việt: "Mã bảo mật: 825827"
         r"mã\s+bảo\s+mật(?:\s+là)?\s*[:：]?\s*(?:<[^>]+>)*\s*(\d{6,8})\b",
+        # Microsoft sends security and single-use codes in Simplified or Traditional Chinese.
+        r"(?:安全代[码碼]|安全[码碼]|验[证證][码碼]|驗證[码碼]|一次性(?:代[码碼]|[码碼]))\s*(?:是|为|為|是：)?\s*[:：]?\s*(?:<[^>]+>\s*)*([0-9]{6,8})(?![0-9])",
         # Các dạng khác: "Verification code: 899030" / "Your code is: 899030"
         r"(?:verification|account|confirmation)\s+code(?:\s+is)?\s*[:：]?\s*(?:<[^>]+>)*\s*(\d{6})\b",
         r"your\s+code\s+is\s*[:：]?\s*(?:<[^>]+>)*\s*(\d{6})\b",
@@ -339,17 +341,19 @@ def _read_visible_fviainboxes_code(page) -> Optional[str]:
                 const text = pane.innerText;
                 const senderIndex = text.toLowerCase().indexOf(address);
                 if (senderIndex < 0) continue;
-                if (!/security code|single[- ]use code|mã dùng một lần|mã bảo mật/i.test(text)) continue;
+                if (!/security code|single[- ]use code|mã dùng một lần|mã bảo mật|安全代[码碼]|安全[码碼]|验证码|驗證碼|一次性(?:代[码碼]|[码碼])/i.test(text)) continue;
                 const message = text.slice(senderIndex + address.length);
-                const copyControls = pane.querySelectorAll('button, [role="button"], [title*="copy" i], [aria-label*="copy" i], [data-code]');
+                const copyControls = pane.querySelectorAll('button, [role="button"], [title*="copy" i], [aria-label*="copy" i], [data-code], span, div');
                 let badge = '';
                 for (const control of copyControls) {
                     if (!visible(control)) continue;
+                    if (!(sender.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
                     const digits = (control.getAttribute('data-code') || control.innerText || '').trim();
                     const label = `${control.getAttribute('aria-label') || ''} ${control.title || ''}`;
-                    const match = /copy|sao chép/i.test(label)
+                    const isControl = control.matches('button, [role="button"], [data-code], [title*="copy" i], [aria-label*="copy" i]');
+                    const match = /copy|sao chép|复制|複製/i.test(label)
                         ? digits.match(/(?:^|\D)(\d{6,8})$/)
-                        : digits.match(/^(?:📋\s*)?(\d{6,8})$/u);
+                        : digits.match(isControl ? /^(?:📋\s*)?(\d{6,8})$/u : /^📋\s*(\d{6,8})$/u);
                     if (match) { badge = match[1]; break; }
                 }
                 panes.push({message, badge});
@@ -510,11 +514,11 @@ def read_code_in_fviainboxes_tab(
                         if rows.count() == 0:
                             rows = page.locator('button:visible, [role="button"]:visible, .cursor-pointer:visible').filter(
                                 has=page.get_by_text("account-security-noreply", exact=True),
-                            ).filter(has_text=re.compile(r"security code|single[- ]use code|mã bảo mật", re.I))
+                            ).filter(has_text=re.compile(r"security code|single[- ]use code|mã bảo mật|安全代[码碼]|验证码|驗證碼|一次性", re.I))
                     if rows.count():
                         # Ưu tiên thư có tiêu đề liên quan đến mã xác minh.
                         code_rows = rows.filter(
-                            has_text=re.compile(r"security code|single[- ]use code|mã dùng một lần|mã bảo mật", re.I)
+                            has_text=re.compile(r"security code|single[- ]use code|mã dùng một lần|mã bảo mật|安全代[码碼]|验证码|驗證碼|一次性", re.I)
                         )
                         row = code_rows.first if code_rows.count() else rows.first
                         opened = row.evaluate(click_dom, timeout=1000)
@@ -601,14 +605,13 @@ def read_code_in_fviainboxes_tab(
                         for p_idx in range(min(reading_pane.count(), 5)):
                             p_elem = reading_pane.nth(p_idx)
                             p_text = p_elem.inner_text(timeout=300) or ""
-                            if "single-use code" in p_text.lower() or "security code" in p_text.lower():
-                                code = _extract_microsoft_code(p_text)
-                                if code and code not in request_excluded:
-                                    print("fviainboxes: read security code from main reading pane")
-                                    return code
-                                if code:
-                                    stale_code_found = True
-                                    break
+                            code = _extract_microsoft_code(p_text)
+                            if code and code not in request_excluded:
+                                print("fviainboxes: read security code from main reading pane")
+                                return code
+                            if code:
+                                stale_code_found = True
+                                break
                     except Exception:
                         pass
                     if stale_code_found:

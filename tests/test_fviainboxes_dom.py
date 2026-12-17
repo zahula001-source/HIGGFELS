@@ -118,6 +118,75 @@ def check_dom_clicks_ignore_overlay_and_read_latest_email(retry):
 
 
 class FviainboxesDomTests(unittest.TestCase):
+    def test_chinese_microsoft_code_extraction(self):
+        from app.services.microsoft_recovery import _extract_microsoft_code
+
+        for text in ("安全代码: 315912", "安全代碼：315912", "验证码是 315912",
+                     "驗證碼：315912", "一次性代码：315912"):
+            with self.subTest(text=text):
+                self.assertEqual(_extract_microsoft_code(text), "315912")
+        self.assertIsNone(_extract_microsoft_code("订单编号：315912"))
+
+    def test_chinese_selected_message_badge_and_stale_code(self):
+        html = """
+        <input id="username" name="username">
+        <button type="submit"><span>Get Email</span></button>
+        <aside>广告 📋 999999</aside>
+        <div class="reading-pane">
+          <h3>个人 Microsoft 帐户安全代码</h3>
+          <div><span>account-security-noreply@accountprotection.microsoft.com</span></div>
+          <span>📋 315912</span>
+        </div>
+        """
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                context = browser.new_context()
+                mailbox = context.new_page()
+                mailbox.route("https://fviainboxes.com/", lambda route: route.fulfill(
+                    content_type="text/html; charset=utf-8", body=html,
+                ))
+                mailbox.goto("https://fviainboxes.com/")
+                self.assertEqual(read_code_in_fviainboxes_tab(
+                    context, "sample@fviainboxes.com", timeout_ms=1500,
+                ), "315912")
+                with self.assertRaises(TimeoutError):
+                    read_code_in_fviainboxes_tab(
+                        context, "sample@fviainboxes.com", timeout_ms=500,
+                        exclude_codes={"315912"},
+                    )
+            finally:
+                browser.close()
+
+    def test_chinese_message_is_prioritized_and_read_from_iframe(self):
+        html = """
+        <input id="username" name="username">
+        <button type="submit"><span>Get Email</span></button>
+        <ul>
+          <li onclick="window.selected='notice'">account-security-noreply Microsoft notification</li>
+          <li onclick="window.selected='code'; document.querySelector('#message').innerHTML =
+            '&lt;iframe title=&quot;Email content&quot; srcdoc=&quot;安全代码： 315912&quot;&gt;&lt;/iframe&gt;'">
+            account-security-noreply 个人 Microsoft 帐户安全代码
+          </li>
+        </ul>
+        <div id="message"></div>
+        """
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                context = browser.new_context()
+                mailbox = context.new_page()
+                mailbox.route("https://fviainboxes.com/", lambda route: route.fulfill(
+                    content_type="text/html; charset=utf-8", body=html,
+                ))
+                mailbox.goto("https://fviainboxes.com/")
+                self.assertEqual(read_code_in_fviainboxes_tab(
+                    context, "sample@fviainboxes.com", timeout_ms=5000,
+                ), "315912")
+                self.assertEqual(mailbox.evaluate("window.selected"), "code")
+            finally:
+                browser.close()
+
     def test_skips_stale_code_after_each_get_email_until_new_code(self):
         html = """
         <input id="username" name="username">
