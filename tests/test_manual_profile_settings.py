@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app import browser, browser_settings, manager as profile_store
@@ -67,6 +67,23 @@ class ManualProfileSettingsTests(unittest.TestCase):
             ), patch.object(profiles, "auto_signup_endpoint") as login:
                 self.assertEqual(self.client.post(self.url + "/" + route, json=payload).status_code, 200)
                 login.assert_called_once()
+
+    def test_auto_login_waits_for_chrome_port(self):
+        with patch.object(profiles, "launch_profile_with_fallback", return_value={"status": "launched", "pid": 123}), \
+                patch.object(profiles, "auto_signup_endpoint", side_effect=[
+                    HTTPException(400, "Chưa thấy cổng kết nối Chrome (CDP)"), {"ok": True},
+                ]) as login, patch.object(profiles.time, "sleep") as sleep:
+            response = self.client.post(self.url + "/launch-manual", json={"auto_login": True})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(login.call_count, 2)
+        sleep.assert_called_once_with(1)
+
+    def test_auto_login_failure_is_returned_to_client(self):
+        with patch.object(profiles, "launch_profile_with_fallback", return_value={"status": "launched", "pid": 123}), \
+                patch.object(profiles, "auto_signup_endpoint", side_effect=HTTPException(400, "Lỗi kết nối")):
+            response = self.client.post(self.url + "/launch-manual", json={"auto_login": True})
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("Chrome đã mở nhưng không bắt đầu được Auto LG", response.json()["detail"])
 
     def test_saved_proxy_is_used_for_global_launch_and_running_session_replacement(self):
         self.client.put(self.url + "/proxy", json={"proxy": {"host": "test.invalid", "port": 8080}}).raise_for_status()

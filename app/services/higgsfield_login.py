@@ -2,6 +2,100 @@ VIDEO_URL = "https://higgsfield.ai/ai/video?model=genjutsu"
 VIDEO_GET_STARTED = ':is(header, nav, .hfnav-actions-group) button:visible:text-is("Get started")'
 
 
+def is_microsoft_login_page(page):
+    from urllib.parse import urlsplit
+    try:
+        url = urlsplit(page.url)
+        return url.scheme == 'https' and url.hostname in {
+            'login.microsoftonline.com', 'login.microsoft.com', 'login.live.com', 'account.live.com'
+        }
+    except Exception:
+        return False
+
+
+def has_higgsfield_login_dialog(page):
+    """Recognize the visible Higgsfield sign-in panel, including the newer UI."""
+    from urllib.parse import urlsplit
+
+    url = urlsplit(page.url)
+    if url.scheme != "https" or url.hostname != "higgsfield.ai":
+        return False
+    try:
+        return page.evaluate(r"""() => {
+        const visible = e => !!e.getClientRects().length &&
+            getComputedStyle(e).visibility !== 'hidden' && !e.closest('[aria-hidden="true"]');
+        const headings = [...document.querySelectorAll('h1,h2,h3,[role="heading"],div,p')]
+            .filter(e => visible(e) && e.children.length < 5 &&
+                /^(get started|welcome to higgsfield|log in to unlock more features)/i.test(e.innerText.trim()) &&
+                e.innerText.length < 150);
+        for (const heading of headings) {
+            for (let box = heading, level = 0; box && level < 7; box = box.parentElement, level++) {
+                const buttons = [...box.querySelectorAll('button')].filter(visible);
+                if (buttons.some(b => /continue with (google|chatgpt|microsoft)/i.test(b.innerText))) return true;
+            }
+        }
+        return false;
+        }""") is True
+    except Exception:
+        return False
+
+
+def start_higgsfield_microsoft_fallback(page):
+    """Start a fresh Clerk OAuth request in this profile; never expose its URL."""
+    from urllib.parse import parse_qs, urlsplit
+
+    try:
+        current = urlsplit(page.url)
+        if current.scheme != 'https' or current.hostname != 'higgsfield.ai':
+            return 'not_ready'
+        if not has_higgsfield_login_dialog(page):
+            return 'not_ready'
+        if page.locator('button:has-text("Continue with Microsoft"):visible').count():
+            return 'button'
+        consent = page.locator('label:has(input[type="checkbox"]):has-text("I agree to the Terms of Use")').first
+        if consent.count() and consent.is_visible(timeout=300):
+            checkbox = consent.locator('input[type="checkbox"]').first
+            if not checkbox.is_checked():
+                consent.click(force=True, timeout=2500)
+            if not checkbox.is_checked():
+                return 'consent'
+        model = parse_qs(current.query).get('model')
+        destination = 'https://higgsfield.ai/ai/video?model=' + (
+            'genjutsu-lite' if current.path == '/ai/video' and model == ['genjutsu-lite'] else 'genjutsu'
+        )
+        result = page.evaluate("""async destination => {
+            const clerk = window.Clerk;
+            const settings = clerk?.userSettings || clerk?.__internal_environment?.userSettings;
+            if (!clerk?.loaded || !clerk.client?.signIn?.create || !settings) return {status: 'not_ready'};
+            const provider = settings.social?.oauth_microsoft;
+            if (!provider?.enabled || !provider?.authenticatable) return {status: 'unavailable'};
+            try {
+                const signIn = await clerk.client.signIn.create({
+                    strategy: 'oauth_microsoft', redirectUrl: '/auth/sso-callback',
+                    actionCompleteRedirectUrl: destination
+                });
+                const url = signIn.firstFactorVerification?.externalVerificationRedirectURL;
+                return {status: 'created', url: url ? String(url) : null};
+            } catch (_) { return {status: 'error'}; }
+        }""", destination)
+        if not isinstance(result, dict) or result.get('status') != 'created':
+            return result.get('status', 'error') if isinstance(result, dict) else 'error'
+        target = result.get('url')
+        if not isinstance(target, str):
+            return 'invalid'
+        parsed = urlsplit(target)
+        if (parsed.scheme != 'https' or parsed.hostname != 'login.microsoftonline.com'
+                or parsed.username is not None or parsed.password is not None
+                or parsed.port not in (None, 443)
+                or parsed.path != '/common/oauth2/v2.0/authorize'):
+            return 'invalid'
+        page.goto(target, wait_until='domcontentloaded', timeout=30000)
+        return 'started'
+    except Exception:
+        # Playwright exceptions can include the full OAuth URL, so never log them.
+        return 'started' if is_microsoft_login_page(page) else 'error'
+
+
 def has_seedance_free_seconds_offer(page, timeout_ms=4000):
     """Open Special offers on Genjutsu and read the available 60-second offer."""
     from urllib.parse import parse_qs, urlsplit

@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class VideoCardTest(unittest.TestCase):
     def test_reorder_mixed_upload_and_copy_buttons(self):
         profiles = [
-            {"id": "one", "name": "Thẻ đầu", "ms_email": "a@example.test", "ms_account": "a@example.test|sample-pass|token|guid|b@example.test"},
-            {"id": "two", "name": "Second", "ms_email": "c@example.test", "ms_account": "c@example.test"},
+            {"id": "one", "name": "Thẻ đầu", "ms_email": "a@example.test", "ms_account": "a@example.test|sample-pass|token|guid|b@example.test", "notes": "free gen 1 720p"},
+            {"id": "two", "name": "Second", "ms_email": "c@example.test", "ms_account": "c@example.test", "notes": "free gen 2 720p lite"},
         ]
 
         def fixture(route):
@@ -43,6 +43,8 @@ class VideoCardTest(unittest.TestCase):
                 page.locator("#tabBtnVideo").click()
                 try:
                     page.locator("#vform_1 .profile-picker-trigger").click()
+                    self.assertIn("LOẠI 1", page.locator('#profileMatches_1 option[value="one"]').evaluate("el => el.parentElement.label"))
+                    self.assertIn("LOẠI 2", page.locator('#profileMatches_1 option[value="two"]').evaluate("el => el.parentElement.label"))
                     search = page.get_by_role("searchbox", name="Tìm tên hoặc email tài khoản")
                     self.assertTrue(search.evaluate("el => el === document.activeElement"))
                     search.fill("the dau")
@@ -91,6 +93,19 @@ class VideoCardTest(unittest.TestCase):
                 thumbs.nth(1).drag_to(thumbs.nth(0))
                 self.assertEqual(thumbs.first.locator("img").get_attribute("alt"), "B.jpg")
                 page.locator("#videoPrompt_1").fill("fixture")
+                prompt = page.locator("#videoPrompt_1")
+                initial_height = prompt.bounding_box()["height"]
+                card = page.locator("#vform_1")
+                prompt.dblclick()
+                card_rect = card.bounding_box()
+                prompt_rect = prompt.bounding_box()
+                self.assertGreater(prompt_rect["height"], initial_height)
+                self.assertAlmostEqual(prompt_rect["height"], card_rect["height"] - 16, delta=2)
+                self.assertAlmostEqual(prompt_rect["width"], card_rect["width"] - 16, delta=2)
+                prompt.fill("fixture expanded")
+                page.locator("#tabBtnVideo").click()
+                self.assertAlmostEqual(prompt.bounding_box()["height"], initial_height, delta=2)
+                self.assertEqual(prompt.input_value(), "fixture expanded")
                 with page.expect_request("**/api/video/create") as sent:
                     page.locator("#createVideoBtn_1").click()
                 req = sent.value
@@ -106,10 +121,12 @@ class VideoCardTest(unittest.TestCase):
                     ("upload_video", "right.mov", b"right"),
                 ])
                 page.get_by_role("button", name="Xem acc", exact=True).click()
-                for label, value in [("Acc", "a@example.test"), ("MK", "sample-pass"), ("Khôi phục", "b@example.test")]:
-                    page.locator("#pasteMailCopies").get_by_role("button", name=label, exact=True).click()
+                account_panel = page.locator("#videoAccount_1")
+                self.assertTrue(account_panel.is_visible())
+                self.assertFalse(page.locator("#pasteMailModal").is_visible())
+                for label, value in [("Copy toàn bộ thông tin acc", profiles[0]["ms_account"]), ("Acc", "a@example.test"), ("MK", "sample-pass"), ("Khôi phục", "b@example.test")]:
+                    account_panel.get_by_role("button", name=label, exact=True).click()
                     self.assertEqual(page.evaluate("window.copied"), value)
-                page.locator("#pasteMailClose").click()
                 page.locator("#videoPrompt_1").press("Control+f")
                 search.fill("missing@example.test")
                 self.assertTrue(page.get_by_text("Không tìm thấy tài khoản.", exact=True).is_visible())
@@ -119,10 +136,13 @@ class VideoCardTest(unittest.TestCase):
                 self.assertEqual(search.input_value(), "C@EXAMPLE")
                 page.locator('#profileMatches_1 option[value="two"]').click()
                 self.assertEqual(page.locator("#videoProfileId_1").input_value(), "two")
+                self.assertFalse(account_panel.is_visible())
                 page.get_by_role("button", name="Xem acc", exact=True).click()
-                self.assertTrue(page.locator('#pasteMailCopies [data-field="recovery"]').is_disabled())
-                self.assertTrue(page.locator('#pasteMailCopies [data-field="password"]').is_disabled())
-                page.locator("#pasteMailClose").click()
+                self.assertTrue(account_panel.locator('[data-field="recovery"]').is_disabled())
+                self.assertTrue(account_panel.locator('[data-field="password"]').is_disabled())
+                account_panel.get_by_role("button", name="Copy toàn bộ thông tin acc").click()
+                self.assertEqual(page.evaluate("window.copied"), "c@example.test")
+                account_panel.get_by_role("button", name="Đóng thông tin tài khoản").click()
                 page.locator("#addVideoBtn").click()
                 page.locator("#videoPrompt_2").press("Control+f")
                 self.assertEqual(search.locator("xpath=ancestor::div[@id='vform_2']").count(), 1)

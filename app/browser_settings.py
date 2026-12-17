@@ -12,7 +12,8 @@ PROFILE_PROXY_REQUIRED = (
     "Đã dừng vì tác vụ tự động này chưa hỗ trợ proxy của profile. "
     "Để dùng đúng proxy, tắt Auto LG và bấm Mở Chrome để thao tác thủ công."
 )
-BINARY = Path.home() / ".cloakbrowser" / ("chromium-" + VERSION) / "chrome.exe"
+_portable_binary = Path(__file__).resolve().parent.parent / "data" / "browser_bins" / ("cloakbrowser-" + VERSION) / "chrome.exe"
+BINARY = _portable_binary if _portable_binary.is_file() else Path.home() / ".cloakbrowser" / ("chromium-" + VERSION) / "chrome.exe"
 CHROME_EXTENSION_BINARY = Path(__file__).resolve().parent.parent / "data" / "browser_bins" / "chrome-136" / "chrome-win64" / "chrome.exe"
 CHROME_EXTENSION_URL = "https://storage.googleapis.com/chrome-for-testing-public/136.0.7103.113/win64/chrome-win64.zip"
 ENGINE = os.environ.setdefault("HIGGSFIELD_BROWSER_ENGINE", "chrome").lower()

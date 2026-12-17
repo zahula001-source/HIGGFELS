@@ -23,7 +23,10 @@ from app.browser_settings import browser_launch_options
 from app.services.browser_navigation import install_higgsfield_pricing_guard, install_vpn_welcome_guard
 from app.services.higgsfield_popups import install_upgrade_plan_guard
 from app.services.higgsfield_quiz import handle_quiz_step
-from app.services.higgsfield_login import read_free_gens
+from app.services.higgsfield_login import (
+    VIDEO_GET_STARTED, has_higgsfield_login_dialog, is_microsoft_login_page, read_free_gens,
+    start_higgsfield_microsoft_fallback, video_login_state,
+)
 from app.services.microsoft_recovery import (
     MICROSOFT_PASSWORD_LOCKOUT_MESSAGE,
     click_microsoft_looks_good,
@@ -842,6 +845,24 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
             app_page = next((candidate for candidate in reversed(open_pages) if "higgsfield.ai" in candidate.url), None)
             return app_page or higgsfield_page
 
+        def wait_for_login_page(milliseconds):
+            """Allow OAuth popups to close while continuing on a surviving page."""
+            deadline = time.monotonic() + milliseconds / 1000
+            while time.monotonic() < deadline:
+                candidate = select_login_page()
+                if candidate.is_closed():
+                    time.sleep(0.2)
+                    continue
+                try:
+                    candidate.wait_for_timeout(min(500, max(1, int((deadline - time.monotonic()) * 1000))))
+                except Exception:
+                    if not candidate.is_closed():
+                        raise
+            candidate = select_login_page()
+            if candidate.is_closed():
+                raise RuntimeError("Chrome đã đóng trong lúc đăng nhập.")
+            return candidate
+
         def has_higgsfield_login_button(pg):
             try:
                 return bool(pg.evaluate("""() => {
@@ -1087,6 +1108,10 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                 }""")
             except:
                 pass
+            try:
+                is_modal_open = is_modal_open or has_higgsfield_login_dialog(page)
+            except Exception:
+                pass
             
             if not is_modal_open:
                 # ── BƯỚC 3: Ấn "Đăng nhập" / "Log In" ───────────────────────
@@ -1095,6 +1120,14 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                 try:
                     # Vòng lặp ấn nút Log In cho đến khi bảng hiện ra (tối đa 5 lần)
                     for _ in range(5):
+                        if has_higgsfield_login_dialog(page):
+                            break
+                        get_started = page.locator(VIDEO_GET_STARTED).first
+                        if get_started.is_visible(timeout=500):
+                            get_started.click(timeout=3000)
+                            page.wait_for_timeout(2000)
+                            if has_higgsfield_login_dialog(page):
+                                break
                         # Tìm nút Log In (thường nằm góc phải trên cùng)
                         login_btn = page.locator("button, a").filter(has_text=re.compile(r"^(Đăng nhập|Log In|Login|Sign In)$", re.IGNORECASE)).first
                         if login_btn.is_visible():
@@ -1179,28 +1212,18 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                             page.mouse.move(center_x, center_y, steps=10)
                             page.wait_for_timeout(500)
                             
-                            # Click lần 1
+                            # Click once; wait for the actual Microsoft page or logged-in state.
                             page.mouse.down()
                             page.wait_for_timeout(100)
                             page.mouse.up()
-                            page.wait_for_timeout(200)
-                            
-                            # Click lần 2
-                            page.mouse.down()
-                            page.wait_for_timeout(150)
-                            page.mouse.up()
-                            
-                            # Kiểm tra xem bảng popup đã biến mất chưa (chứng tỏ click ăn, mở popup Microsoft)
                             page.wait_for_timeout(3000)
-                            check_still_there = page.evaluate(js_get_rect)
-                            if not check_still_there.get("found"):
-                                print(f"--- [BƯỚC 4] Đã CLICK THẬT thành công nút Microsoft ở lần thử {i+1}!")
+                        else:
+                            fallback_status = start_higgsfield_microsoft_fallback(page)
+                            if fallback_status == 'started':
+                                print("--- [BƯỚC 4] Đã mở Microsoft bằng phiên profile hiện tại.")
                                 success_click = True
                                 break
-                            else:
-                                print(f"--- [BƯỚC 4] Lần {i+1}: Đã ấn chuột vật lý nhưng popup chưa tắt, thử lại...")
-                        else:
-                            print(f"--- [BƯỚC 4] Lần {i+1}: Chưa thấy nút Microsoft. Có thể do click Log In hụt, đang thử click lại Log In...")
+                            print(f"--- [BƯỚC 4] Chờ đăng nhập Microsoft ({fallback_status}), lần {i+1}.")
                             try:
                                 # Tìm nút bằng nhiều cách để chắc chắn không trượt
                                 login_btn = page.locator('button:has-text("Log In"), button:has-text("Login"), .login-btn-header-CTKsn1').first
@@ -1214,16 +1237,12 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                                         page.mouse.up()
                             except:
                                 pass
-                    except Exception as js_err:
-                        err_str = str(js_err)
-                        if "Execution context was destroyed" in err_str:
-                            print(f"--- [BƯỚC 4] Bắt được tín hiệu chuyển trang (Execution context destroyed). Coi như click Microsoft thành công!")
-                            success_click = True
-                            break
-                        print(f"--- [BƯỚC 4] Lỗi JS lần {i+1}: {err_str}")
+                    except Exception:
+                        print(f"--- [BƯỚC 4] Trang đang chuyển hoặc chưa sẵn sàng, thử lại lần {i+1}.")
                     
                     # Ngoài ra, nếu URL đã nhảy sang trang login Microsoft thì cũng coi như thành công
-                    if "login.microsoftonline" in page.url or "higgsfield.ai/ai/video" in page.url:
+                    login_page = select_login_page()
+                    if is_microsoft_login_page(login_page) or video_login_state(higgsfield_page, include_lite=True) is True:
                         print("--- [BƯỚC 4] Đã phát hiện chuyển hướng thành công qua URL!")
                         success_click = True
                         break
@@ -1237,19 +1256,18 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                     return
                 
                 # Đã click thành công, chờ Microsoft Auth xử lý
-                page.wait_for_timeout(6000)
-                page = select_login_page()
+                page = wait_for_login_page(6000)
                 if page is not higgsfield_page:
-                    print(f"--- OAuth mở trang đăng nhập riêng: {page.url}")
+                    print("--- OAuth mở trang đăng nhập riêng.")
             except Exception as e:
-                print(f"\n====== LỖI BƯỚC 4 ======\n{str(e)}\n========================\n")
-                video_tasks[task_id] = {**video_tasks.get(task_id, {}), "status": "error", "message": f"Lỗi ở bước đăng nhập Microsoft: {str(e)}"}
+                print(f"Lỗi bước đăng nhập Microsoft: {type(e).__name__}")
+                video_tasks[task_id] = {**video_tasks.get(task_id, {}), "status": "error", "message": "Lỗi ở bước mở đăng nhập Microsoft; vui lòng thử lại."}
                 return # Ngăn chạy tiếp xuống các bước tạo video
 
             # ── BƯỚC 5 & 6: Xử lý Xác nhận tuổi (nếu có) và Chờ đăng nhập thành công ──
             video_tasks[task_id] = {**video_tasks.get(task_id, {}), "status": "running", "message": "Đang chờ đăng nhập hoàn tất..."}
             try:
-                page.wait_for_timeout(4000) # Đợi trang load xong sau khi Auth
+                page = wait_for_login_page(4000)
 
                 def stop_for_password_lockout():
                     if not has_microsoft_password_lockout(page):
@@ -1259,183 +1277,194 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
 
                 login_success = False
                 for _ in range(15): # Lặp tối đa ~30s
-                    # Theo dõi cả popup OAuth và tab Higgsfield. Microsoft có
-                    # thể đăng nhập ở popup rồi đóng/điều hướng popup về app.
                     try:
-                        if not higgsfield_page.is_closed():
-                            if has_higgsfield_login_button(higgsfield_page):
-                                page = select_login_page()
-                            else:
-                                logged_marker = higgsfield_page.locator(
-                                    '[data-generation-free-gens="true"]:visible, '
-                                    '[role="switch"][aria-label="Use free gens"]:visible, '
-                                    '[role="switch"][aria-label="Use free generations"]:visible, '
-                                    'button[aria-label="Account menu"]:visible'
-                                ).first
-                                if logged_marker.is_visible(timeout=250):
-                                    page = higgsfield_page
-                                    login_success = True
-                                    print("--- Higgsfield xác nhận đã đăng nhập sau OAuth.")
-                                    break
-                    except Exception:
-                        pass
-                    page = select_login_page()
-                    if stop_for_password_lockout():
-                        return
-
-                    # 0. Quét xem có bị báo lỗi Limit từ server higgsfield không
-                    try:
-                        limit_msg = page.evaluate("""() => {
-                            const texts = ['Maximum number of attempts reached', "Couldn't load", 'experiencing high demand'];
-                            return texts.find(t => document.body && document.body.innerText.includes(t));
-                        }""")
-                        if limit_msg:
-                            video_tasks[task_id] = {**video_tasks.get(task_id, {}), "status": "limit", "message": f"Tài khoản đã bị Limit: {limit_msg}"}
-                            print(f"====== [LIMIT] TÀI KHOẢN BỊ GIỚI HẠN: {limit_msg} ======")
+                        # Theo dõi cả popup OAuth và tab Higgsfield. Microsoft có
+                        # thể đăng nhập ở popup rồi đóng/điều hướng popup về app.
+                        try:
+                            if not higgsfield_page.is_closed():
+                                if has_higgsfield_login_button(higgsfield_page):
+                                    page = select_login_page()
+                                else:
+                                    logged_marker = higgsfield_page.locator(
+                                        '[data-generation-free-gens="true"]:visible, '
+                                        '[role="switch"][aria-label="Use free gens"]:visible, '
+                                        '[role="switch"][aria-label="Use free generations"]:visible, '
+                                        'button[aria-label="Account menu"]:visible'
+                                    ).first
+                                    if logged_marker.is_visible(timeout=250):
+                                        page = higgsfield_page
+                                        login_success = True
+                                        print("--- Higgsfield xác nhận đã đăng nhập sau OAuth.")
+                                        break
+                        except Exception:
+                            pass
+                        page = select_login_page()
+                        if stop_for_password_lockout():
                             return
-                    except: pass
-                    
-                    # 1. Quét xem có dialog xác nhận tuổi không, nếu có thì click
-                    check_popups(page)
 
-                    if click_microsoft_looks_good(page):
-                        print("Clicked Microsoft security-info confirmation: Looks good")
-                        page.wait_for_timeout(1500)
-                        continue
+                        # 0. Quét xem có bị báo lỗi Limit từ server higgsfield không
+                        try:
+                            limit_msg = page.evaluate("""() => {
+                                const texts = ['Maximum number of attempts reached', "Couldn't load", 'experiencing high demand'];
+                                return texts.find(t => document.body && document.body.innerText.includes(t));
+                            }""")
+                            if limit_msg:
+                                video_tasks[task_id] = {**video_tasks.get(task_id, {}), "status": "limit", "message": f"Tài khoản đã bị Limit: {limit_msg}"}
+                                print(f"====== [LIMIT] TÀI KHOẢN BỊ GIỚI HẠN: {limit_msg} ======")
+                                return
+                        except: pass
                     
-                    # 1.1 Xử lý Login Microsoft nếu nó bắt nhập lại email/mật khẩu hoặc hiện bảng báo/yes
-                    try:
-                        # Điền form email nếu có
-                        email_input = page.locator('input[type="email"], input[name="loginfmt"], input[id="i0116"]')
-                        if email_input.count() > 0 and email_input.first.is_visible():
-                            p_obj = manager.get_profile(profile_id)
-                            if p_obj:
-                                ms_acc_file = Path(p_obj.user_data_dir) / "ms_account.txt"
-                                if ms_acc_file.exists():
-                                    parts = ms_acc_file.read_text(encoding="utf-8").strip().split("|")
-                                    if len(parts) >= 2:
-                                        print("Đang điền lại email Microsoft vì phiên bị đăng xuất...")
-                                        email_input.first.fill(parts[0].strip())
-                                        page.wait_for_timeout(1000)
-                                        next_btn = page.locator('#idSIButton9, input[type="submit"]')
-                                        if next_btn.count() > 0 and next_btn.first.is_visible():
-                                            next_btn.first.click()
-                                        else:
-                                            page.keyboard.press("Enter")
-                                        page.wait_for_timeout(3000)
-                                        if stop_for_password_lockout():
-                                            return
+                        # 1. Quét xem có dialog xác nhận tuổi không, nếu có thì click
+                        check_popups(page)
 
-                                        pwd_input = page.locator('input[type="password"], input[name="passwd"], input[id="i0118"]')
-                                        if pwd_input.count() > 0 and pwd_input.first.is_visible():
-                                            pwd_input.first.fill(parts[1].strip())
+                        if click_microsoft_looks_good(page):
+                            print("Clicked Microsoft security-info confirmation: Looks good")
+                            page.wait_for_timeout(1500)
+                            continue
+                    
+                        # 1.1 Xử lý Login Microsoft nếu nó bắt nhập lại email/mật khẩu hoặc hiện bảng báo/yes
+                        try:
+                            # Điền form email nếu có
+                            email_input = page.locator('input[type="email"], input[name="loginfmt"], input[id="i0116"]')
+                            if email_input.count() > 0 and email_input.first.is_visible():
+                                p_obj = manager.get_profile(profile_id)
+                                if p_obj:
+                                    ms_acc_file = Path(p_obj.user_data_dir) / "ms_account.txt"
+                                    if ms_acc_file.exists():
+                                        parts = ms_acc_file.read_text(encoding="utf-8").strip().split("|")
+                                        if len(parts) >= 2:
+                                            print("Đang điền lại email Microsoft vì phiên bị đăng xuất...")
+                                            email_input.first.fill(parts[0].strip())
                                             page.wait_for_timeout(1000)
-                                            if stop_for_password_lockout():
-                                                return
                                             next_btn = page.locator('#idSIButton9, input[type="submit"]')
                                             if next_btn.count() > 0 and next_btn.first.is_visible():
                                                 next_btn.first.click()
                                             else:
                                                 page.keyboard.press("Enter")
-                                            page.wait_for_timeout(4000)
+                                            page.wait_for_timeout(3000)
                                             if stop_for_password_lockout():
                                                 return
+
+                                            pwd_input = page.locator('input[type="password"], input[name="passwd"], input[id="i0118"]')
+                                            if pwd_input.count() > 0 and pwd_input.first.is_visible():
+                                                pwd_input.first.fill(parts[1].strip())
+                                                page.wait_for_timeout(1000)
+                                                if stop_for_password_lockout():
+                                                    return
+                                                next_btn = page.locator('#idSIButton9, input[type="submit"]')
+                                                if next_btn.count() > 0 and next_btn.first.is_visible():
+                                                    next_btn.first.click()
+                                                else:
+                                                    page.keyboard.press("Enter")
+                                                page.wait_for_timeout(4000)
+                                                if stop_for_password_lockout():
+                                                    return
                                             
-                        # Click "Có" / "Yes" / "Chấp nhận" / "Looks good" nếu nó hiện ra
-                        yes_btn = page.locator('input#idSIButton9, button#idSIButton9, button#acceptButton, input#acceptButton, input[value*="Có"], input[value*="Yes"], input[value*="Chấp nhận"], input[value*="Accept"], input[value*="Trông rất được"], input[value*="Looks good"]')
-                        if yes_btn.count() > 0 and yes_btn.first.is_visible():
-                            yes_btn.first.click(force=True)
-                            print("Clicked Yes / Accept / Stay signed in")
-                            page.wait_for_timeout(2000)
-                    except Exception as e:
-                        print(f"Lỗi khi điền lại thông tin MS login: {e}")
-                    
-                    # 1.2 Xử lý Cloudflare Turnstile.
-                    # CAPTCHA verification is intentionally manual.  Clicking
-                    # its hidden iframe/input programmatically is unreliable
-                    # and attempts to bypass the anti-bot challenge.
-                    try:
-                        cf_checkbox = page.locator(
-                            'input[type="checkbox"][aria-label*="human" i], '
-                            'input[type="checkbox"][aria-label*="người" i]'
-                        )
-                        cf_frame = page.locator(
-                            'iframe[src*="challenges.cloudflare.com"], '
-                            'iframe[src*="turnstile"], iframe[title*="Cloudflare"]'
-                        )
-                        if cf_checkbox.count() > 0 or cf_frame.count() > 0:
-                            page.bring_to_front()
-                            print("Turnstile detected; waiting for manual verification")
-                    except Exception:
-                        pass
-                    
-                    # 1.3 Xử lý Quiz
-                    cur_url = page.url
-                    if "higgsfield.ai/quiz" in cur_url:
-                        if not hasattr(page, '_higgsfield_quiz_state'):
-                            page._higgsfield_quiz_state = {}
-                        try:
-                            error_toast = page.locator('text="Couldn\'t save your answer"')
-                            if error_toast.count() > 0 and error_toast.first.is_visible():
-                                page.reload()
-                                page.wait_for_timeout(3000)
-                        except: pass
-                        
-                        handle_quiz_step(page, page._higgsfield_quiz_state)
-                        continue
-
-                    # 1.35. Xử lý popup "Chúng tôi đang cập nhật các điều khoản" (account.live.com/tou/accrue)
-                    try:
-                        if "account.live.com/tou" in page.url or "tou/accrue" in page.url:
-                            tiep_theo_btn = page.locator('button[data-testid="primaryButton"], input[type="submit"][value="Tiếp theo"], input[type="submit"][value="Next"], button:has-text("Tiếp theo"), button:has-text("Next")')
-                            if tiep_theo_btn.count() > 0 and tiep_theo_btn.first.is_visible():
-                                tiep_theo_btn.first.click()
-                                print("Clicked 'Tiếp theo' on Microsoft ToS update page!")
+                            # Click "Có" / "Yes" / "Chấp nhận" / "Looks good" nếu nó hiện ra
+                            yes_btn = page.locator('input#idSIButton9, button#idSIButton9, button#acceptButton, input#acceptButton, input[value*="Có"], input[value*="Yes"], input[value*="Chấp nhận"], input[value*="Accept"], input[value*="Trông rất được"], input[value*="Looks good"]')
+                            if yes_btn.count() > 0 and yes_btn.first.is_visible():
+                                yes_btn.first.click(force=True)
+                                print("Clicked Yes / Accept / Stay signed in")
                                 page.wait_for_timeout(2000)
-                            else:
-                                clicked = page.evaluate("""() => {
-                                    const btns = document.querySelectorAll('button, input[type="submit"]');
-                                    for(let b of btns) {
-                                        const t = (b.innerText || b.value || '').trim().toLowerCase();
-                                        if(t === 'tiếp theo' || t === 'next') {
-                                            b.click();
-                                            return true;
-                                        }
-                                    }
-                                    return false;
-                                }""")
-                                if clicked:
-                                    print("Clicked 'Tiếp theo' on Microsoft ToS via JS!")
-                                    page.wait_for_timeout(2000)
-                    except: pass
+                        except Exception as e:
+                            print(f"Lỗi khi điền lại thông tin MS login: {e}")
+                    
+                        # 1.2 Xử lý Cloudflare Turnstile.
+                        # CAPTCHA verification is intentionally manual.  Clicking
+                        # its hidden iframe/input programmatically is unreliable
+                        # and attempts to bypass the anti-bot challenge.
+                        try:
+                            cf_checkbox = page.locator(
+                                'input[type="checkbox"][aria-label*="human" i], '
+                                'input[type="checkbox"][aria-label*="người" i]'
+                            )
+                            cf_frame = page.locator(
+                                'iframe[src*="challenges.cloudflare.com"], '
+                                'iframe[src*="turnstile"], iframe[title*="Cloudflare"]'
+                            )
+                            if cf_checkbox.count() > 0 or cf_frame.count() > 0:
+                                page.bring_to_front()
+                                print("Turnstile detected; waiting for manual verification")
+                        except Exception:
+                            pass
 
-                    page.wait_for_timeout(1000)
-                    
-                    # 2. Bấm vào nút Avatar bằng Playwright (như người thật) thay vì JS
-                    try:
-                        # Nút button có aria-haspopup="menu" và chứa thẻ img.rounded-full
-                        avatar_loc = page.locator('button[aria-label="Account menu"]:has(img.rounded-full)').first
-                        if avatar_loc.count() > 0:
-                            avatar_loc.click(timeout=2000)
-                    except:
-                        pass
+                        # 1.3 Xử lý Quiz
+                        cur_url = page.url
+                        if "higgsfield.ai/quiz" in cur_url:
+                            if not hasattr(page, '_higgsfield_quiz_state'):
+                                page._higgsfield_quiz_state = {}
+                            try:
+                                error_toast = page.locator('text="Couldn\'t save your answer"')
+                                if error_toast.count() > 0 and error_toast.first.is_visible():
+                                    page.reload()
+                                    page.wait_for_timeout(3000)
+                            except: pass
                         
-                    page.wait_for_timeout(1000)
+                            handle_quiz_step(page, page._higgsfield_quiz_state)
+                            continue
+
+                        # 1.35. Xử lý popup "Chúng tôi đang cập nhật các điều khoản" (account.live.com/tou/accrue)
+                        try:
+                            if "account.live.com/tou" in page.url or "tou/accrue" in page.url:
+                                tiep_theo_btn = page.locator('button[data-testid="primaryButton"], input[type="submit"][value="Tiếp theo"], input[type="submit"][value="Next"], button:has-text("Tiếp theo"), button:has-text("Next")')
+                                if tiep_theo_btn.count() > 0 and tiep_theo_btn.first.is_visible():
+                                    tiep_theo_btn.first.click()
+                                    print("Clicked 'Tiếp theo' on Microsoft ToS update page!")
+                                    page.wait_for_timeout(2000)
+                                else:
+                                    clicked = page.evaluate("""() => {
+                                        const btns = document.querySelectorAll('button, input[type="submit"]');
+                                        for(let b of btns) {
+                                            const t = (b.innerText || b.value || '').trim().toLowerCase();
+                                            if(t === 'tiếp theo' || t === 'next') {
+                                                b.click();
+                                                return true;
+                                            }
+                                        }
+                                        return false;
+                                    }""")
+                                    if clicked:
+                                        print("Clicked 'Tiếp theo' on Microsoft ToS via JS!")
+                                        page.wait_for_timeout(2000)
+                        except: pass
+
+                        page.wait_for_timeout(1000)
                     
-                    # 3. Kiểm tra xem menu Settings có xổ ra không
-                    has_settings = page.evaluate("""() => {
-                        const allBtns = Array.from(document.querySelectorAll('button, p, div, span'));
-                        return allBtns.some(b => b.innerText && (b.innerText.includes('Settings') || b.innerText.includes('Cài đặt')));
-                    }""")
-                    
-                    if has_settings:
-                        login_success = True
-                        # Click ra ngoài để đóng menu Settings
-                        page.mouse.click(0, 0)
-                        page.wait_for_timeout(500)
-                        break
+                        # 2. Bấm vào nút Avatar bằng Playwright (như người thật) thay vì JS
+                        try:
+                            # Nút button có aria-haspopup="menu" và chứa thẻ img.rounded-full
+                            avatar_loc = page.locator('button[aria-label="Account menu"]:has(img.rounded-full)').first
+                            if avatar_loc.count() > 0:
+                                avatar_loc.click(timeout=2000)
+                        except:
+                            pass
                         
-                    page.wait_for_timeout(1000)
+                        page.wait_for_timeout(1000)
+                    
+                        # 3. Kiểm tra xem menu Settings có xổ ra không
+                        has_settings = page.evaluate("""() => {
+                            const allBtns = Array.from(document.querySelectorAll('button, p, div, span'));
+                            return allBtns.some(b => b.innerText && (b.innerText.includes('Settings') || b.innerText.includes('Cài đặt')));
+                        }""")
+                    
+                        if has_settings:
+                            login_success = True
+                            # Click ra ngoài để đóng menu Settings
+                            page.mouse.click(0, 0)
+                            page.wait_for_timeout(500)
+                            break
+                        
+                        page.wait_for_timeout(1000)
+
+                    except Exception as login_step_error:
+                        if "closed" not in str(login_step_error).lower():
+                            raise
+                        open_pages = [candidate for candidate in context.pages if not candidate.is_closed()]
+                        if not open_pages:
+                            raise RuntimeError("Chrome đã đóng trong lúc đăng nhập.") from login_step_error
+                        print("OAuth tab closed; waiting for the remaining login page.", flush=True)
+                        page = wait_for_login_page(2000)
+                        continue
 
                 if login_success:
                     video_tasks[task_id] = {**video_tasks.get(task_id, {}), "status": "running", "message": "✅ Đăng nhập thành công! Đang chuẩn bị tạo video..."}
@@ -1768,31 +1797,45 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                         print("  -> Đã xác nhận hai mục trong Media upload agreement.", flush=True)
                         return True
 
-                    # Mở đúng thẻ công cụ sidebar như giao diện mới. Dò theo cả
-                    # tiêu đề và mô tả trong text của button, không phụ thuộc
-                    # accessible name do React/Base UI dựng.
-                    edit_tool = pg.locator("button:visible").filter(
-                        has_text=re.compile(r"Edit Video", re.I)
-                    ).filter(
-                        has_text=re.compile(r"Make targeted changes", re.I)
+                    # Bước 1: chuyển sang tab Edit video ở thanh trên.
+                    # data-text là nhãn ổn định trên span trong button[role=tab],
+                    # không phụ thuộc id Base UI sinh ngẫu nhiên.
+                    edit_tab = pg.locator(
+                        'button.q-tabs-tab[role="tab"]:visible:has('
+                        'span.q-tabs-tab-text[data-text="Edit video"])'
                     ).last
-                    edit_tool.wait_for(state="visible", timeout=20000)
-                    edit_tool.scroll_into_view_if_needed(timeout=5000)
-                    edit_tool.click(timeout=8000, force=True)
-                    print("  -> Đã bấm nút sidebar Edit Video / Make targeted changes.", flush=True)
-
-                    # HTML hiện tại dùng button[role=tab] với text "Edit video".
-                    edit_tab = pg.locator('button[role="tab"]:visible').filter(
-                        has_text=re.compile(r"^\s*Edit video\s*$", re.I)
-                    ).last
-                    edit_tab.wait_for(state="visible", timeout=25000)
+                    print("  -> Đang tìm button[role=tab] có nhãn chính xác Edit video.", flush=True)
+                    edit_tab.wait_for(state="visible", timeout=15000)
                     edit_tab.scroll_into_view_if_needed(timeout=5000)
+                    if edit_tab.get_attribute("aria-disabled") == "true":
+                        raise RuntimeError("Tab Edit video đang bị vô hiệu hóa")
                     if edit_tab.get_attribute("aria-selected") != "true":
-                        edit_tab.click(timeout=8000, force=True)
-                        pg.wait_for_timeout(300)
+                        print("  -> Đã thấy tab Edit video, đang click.", flush=True)
+                        edit_tab.click(timeout=8000)
+                        # Chờ Base UI cập nhật aria-selected thay vì kiểm tra quá
+                        # sớm sau một khoảng delay cố định.
+                        selection_deadline = time.monotonic() + 8
+                        while time.monotonic() < selection_deadline:
+                            if edit_tab.get_attribute("aria-selected") == "true":
+                                break
+                            pg.wait_for_timeout(150)
                     if edit_tab.get_attribute("aria-selected") != "true":
                         raise RuntimeError("Đã thấy tab Edit video nhưng bấm không chuyển được tab")
-                    print("  -> Đã bấm và xác nhận tab role=tab Edit video.", flush=True)
+                    print("  -> Đã bấm tab Edit video ở thanh trên.", flush=True)
+
+                    # Trong trang /ai/video/edit còn một thao tác riêng để mở
+                    # công cụ chỉnh sửa: nút sidebar "Edit Video / Make targeted changes".
+                    # Phải bấm nút này sau tab Edit video; nếu bỏ qua sẽ đứng ở
+                    # trang giới thiệu công cụ và không có nút Add a video to edit.
+                    edit_tool = pg.get_by_role(
+                        "button",
+                        name=re.compile(r"^Edit Video\s+Make targeted changes$", re.I),
+                    ).last
+                    print("  -> Đang tìm nút Edit Video / Make targeted changes ở thanh bên.", flush=True)
+                    edit_tool.wait_for(state="visible", timeout=15000)
+                    edit_tool.scroll_into_view_if_needed(timeout=5000)
+                    edit_tool.click(timeout=8000)
+                    print("  -> Đã bấm nút Edit Video lần hai để mở công cụ.", flush=True)
 
                     add_video = pg.locator('button[aria-label="Add a video to edit"]').last
                     add_video.wait_for(state="visible", timeout=15000)

@@ -1,5 +1,5 @@
 from app.downloads import configure_browser_downloads, connect_profile_browser, downloads_folder, save_video_file
-from app.services.video_history import confirm_generation, get_recheck_video, refresh_video_history, schedule_video_recheck, set_status_zoom_80
+from app.services.video_history import confirm_generation, get_recheck_video, open_video_generations, refresh_video_history, schedule_video_recheck, set_status_zoom_80
 import asyncio
 import threading
 import time
@@ -351,22 +351,23 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                 )
                 return
             
-            video_tasks[task_id]["message"] = "Đang chuyển sang tab History..."
+            video_tasks[task_id]["message"] = "⏳ Đang chờ trang tải ổn định để mở My generations..."
             try:
-                # History is a span with class q-tabs-tab-label
-                # Use a specific JS selector to click it reliably
-                page.evaluate("""() => {
-                    let tabs = document.querySelectorAll('span.q-tabs-tab-label');
-                    for(let t of tabs) {
-                        if(t.innerText.includes('History')) {
-                            t.click();
-                            return;
-                        }
-                    }
-                }""")
-                page.wait_for_timeout(3000)
+                opened_tab = open_video_generations(
+                    page, timeout=None,
+                    should_stop=lambda: video_tasks.get(task_id, {}).get("force_stop", False),
+                )
+                video_tasks[task_id]["message"] = f"Đã mở tab {opened_tab}, đang kiểm tra video..."
+            except InterruptedError:
+                video_tasks[task_id].update(status="error", message="🛑 Đã dừng theo yêu cầu!")
+                return
             except Exception as e:
-                print("Loi click History:", e)
+                print("Lỗi mở tab My generations:", e, flush=True)
+                video_tasks[task_id].update(
+                    status="error",
+                    message=f"Không mở được tab My generations để tìm video: {e}",
+                )
+                return
                 
             # XEM RA VIDEO CHUA
             video_tasks[task_id]["message"] = "Đang kiểm tra trạng thái video..."
@@ -663,13 +664,18 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                     # Lấy trạng thái hiện tại
                     # Kiểm tra thời gian để tải lại trang định kỳ
                     if time.time() > next_reload_time:
-                        print(f"--- Task {task_id}: Cập nhật Motion Library → History định kỳ...")
-                        video_tasks[task_id]["message"] = "🔄 Đang chuyển Motion Library → History để cập nhật tiến trình..."
+                        print(f"--- Task {task_id}: Cập nhật Motion Library → My generations định kỳ...")
+                        video_tasks[task_id]["message"] = "🔄 Đang chuyển Motion Library → My generations để cập nhật tiến trình..."
                         try:
                             refresh_video_history(page)
                             page.wait_for_load_state('domcontentloaded')
                             page.wait_for_timeout(5000)
-                        except: pass
+                        except Exception as refresh_error:
+                            print(f"Check Video: refresh failed: {str(refresh_error).encode('ascii', errors='backslashreplace').decode('ascii')}", flush=True)
+                            video_tasks[task_id]["message"] = "Chưa mở được My generations, đang chờ để thử lại..."
+                            page.wait_for_timeout(3000)
+                            next_reload_time = time.time()
+                            continue
                         next_reload_time = time.time() + random.randint(240, 420)
                         processing_start_time = time.time()
                         continue
@@ -682,7 +688,7 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                         if recheck_deadline is not None and time.monotonic() >= recheck_deadline:
                             schedule_video_recheck(context, profile_id, video_tasks[task_id], 5)
                             return
-                        video_tasks[task_id]["message"] = "⏳ Đang chờ video vừa tạo xuất hiện trong History…"
+                        video_tasks[task_id]["message"] = "⏳ Đang chờ video vừa tạo xuất hiện trong My generations…"
                         page.wait_for_timeout(2000)
                         continue
 

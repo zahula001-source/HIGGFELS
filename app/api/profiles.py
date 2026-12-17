@@ -5,6 +5,7 @@ import os
 import sys
 import json
 import shutil
+import traceback
 from pathlib import Path
 from typing import Optional, List, Dict
 
@@ -31,6 +32,7 @@ from app.services.microsoft_recovery import (
     click_use_password,
     click_other_ways_to_sign_in,
     click_recovery_email_tile,
+    recovery_option_matches,
     type_like_human,
     fetch_roundcube_messages,
     has_microsoft_password_lockout,
@@ -44,6 +46,8 @@ from app.services.microsoft_recovery import (
 )
 from app.services.higgsfield_login import (
     VIDEO_GET_STARTED,
+    has_higgsfield_login_dialog,
+    start_higgsfield_microsoft_fallback,
     has_seedance_free_seconds_offer,
     video_login_state,
     wait_video_login_state,
@@ -469,6 +473,23 @@ def launch_manual_profile_endpoint(profile_id: str, req: LaunchRequest = None):
 
 @router.post("/api/profiles/{profile_id}/launch")
 def launch_profile_endpoint(profile_id: str, req: LaunchRequest = None):
+    try:
+        return _launch_profile_request(profile_id, req)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        print(f"Unexpected error launching profile {profile_id}: {exc!r}", flush=True)
+        traceback.print_exc()
+        return JSONResponse(
+            status_code=500,
+            content={
+                "detail": f"Lỗi máy chủ khi mở profile: {type(exc).__name__}: {exc}",
+                "error": type(exc).__name__,
+            },
+        )
+
+
+def _launch_profile_request(profile_id: str, req: LaunchRequest = None):
     profile = manager.get_profile(profile_id)
     if not profile:
         raise HTTPException(404, "Profile not found")
@@ -519,16 +540,29 @@ def launch_profile_endpoint(profile_id: str, req: LaunchRequest = None):
                 _manual_open_sessions[profile_id] = result["pid"]
         if not manual_open or req.auto_login:
             try:
-                auto_signup_endpoint(
-                    profile_id, keep_open=getattr(req, "keep_open_after_check", True),
-                    generate_ip=getattr(req, "generate_ip", False),
-                    generate_hma=getattr(req, "generate_hma", False),
-                    hma_region=getattr(req, "hma_region", "europe"),
-                    engine=getattr(req, "engine", "chrome"),
-                    manual_open=manual_open,
-                )
+                for attempt in range(11):
+                    try:
+                        auto_signup_endpoint(
+                            profile_id, keep_open=getattr(req, "keep_open_after_check", True),
+                            generate_ip=getattr(req, "generate_ip", False),
+                            generate_hma=getattr(req, "generate_hma", False),
+                            hma_region=getattr(req, "hma_region", "europe"),
+                            engine=getattr(req, "engine", "chrome"),
+                            manual_open=manual_open,
+                        )
+                        break
+                    except HTTPException as login_error:
+                        if login_error.status_code != 400 or login_error.detail != "Chưa thấy cổng kết nối Chrome (CDP)" or attempt == 10:
+                            raise
+                        time.sleep(1)
             except Exception as e:
                 print(f"Failed to trigger auto login: {e}")
+                detail = getattr(e, "detail", str(e))
+                raise HTTPException(
+                    503,
+                    f"Chrome đã mở nhưng không bắt đầu được Auto LG: {detail}. "
+                    "Vui lòng chờ Chrome tải xong rồi bấm Mở Chrome lại.",
+                ) from e
 
     if result["status"] == "launched":
         manager.update_last_used(profile_id)
@@ -564,10 +598,15 @@ def close_profile_for_video_timer_endpoint(profile_id: str):
 @router.put("/api/profiles/{profile_id}/name")
 def update_profile_name_endpoint(profile_id: str, payload: dict = Body(...)):
     new_name = payload.get("name")
-    if not new_name:
+    if not isinstance(new_name, str) or not new_name.strip():
         raise HTTPException(400, "Missing name")
-    if manager.update_profile_name(profile_id, new_name):
-        return {"ok": True}
+    new_name = new_name.strip()
+    try:
+        if manager.update_profile_name(profile_id, new_name):
+            return {"ok": True, "name": new_name}
+    except Exception as exc:
+        print(f"Lỗi lưu tên Profile {profile_id}: {exc!r}", flush=True)
+        raise HTTPException(500, "Không thể lưu tên Profile. Kiểm tra quyền ghi data/profiles.json.") from exc
     raise HTTPException(404, "Profile not found")
 
 @router.put("/api/profiles/{profile_id}/notes")
@@ -1251,9 +1290,8 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
 
     profile = manager.get_profile(profile_id)
     if not profile: raise HTTPException(404, "Profile not found")
-    from app.browser import profile_runtime_dir
+    from app.browser import profile_debug_ports, profile_runtime_dir
     runtime_dir = profile_runtime_dir(profile, engine)
-    port_file = Path(runtime_dir) / "cdp_port.txt"
 
     with _signup_lock:
         manual_pid = _manual_open_sessions.get(profile_id)
@@ -1280,12 +1318,8 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
 
     try:
         ensure_profile_network_mode(profile, generate_ip=generate_ip, engine=engine)
-        if not port_file.exists():
-            raise HTTPException(400, "Profile đang không chạy hoặc không có CDP port. Hãy mở lại Chrome!")
-        try:
-            int(port_file.read_text().strip())
-        except Exception as port_error:
-            raise HTTPException(400, "Invalid CDP port.") from port_error
+        if not profile_debug_ports(runtime_dir):
+            raise HTTPException(400, "Chưa thấy cổng kết nối Chrome (CDP)")
     except RuntimeError as network_error:
         with _signup_lock:
             _running_signups.discard(profile_id)
@@ -1318,12 +1352,16 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                 # Thử connect nhiều lần để chờ browser khởi động xong (nếu bị gọi đồng thời với /launch)
                 for attempt in range(10):
                     try:
-                        port_file_latest = Path(runtime_dir) / "cdp_port.txt"
-                        if port_file_latest.exists():
-                            latest_port = int(port_file_latest.read_text().strip())
-                            browser = connect_profile_browser(p.chromium, f"http://localhost:{latest_port}")
-                            context = browser.contexts[0]
+                        for latest_port in profile_debug_ports(runtime_dir):
+                            try:
+                                browser = connect_profile_browser(p.chromium, f"http://127.0.0.1:{latest_port}")
+                                context = browser.contexts[0]
+                                break
+                            except Exception as port_error:
+                                print(f"Waiting for Chrome connection: {type(port_error).__name__}")
+                        if context:
                             break
+                        time.sleep(2)
                     except Exception as e:
                         print(f"Waiting for CDP port to be ready... ({e})")
                         import time
@@ -1510,6 +1548,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                 login_entry_ready = (
                     initial_login_state is True
                     or ms_btn_visible
+                    or has_higgsfield_login_dialog(page)
                     or "auth/sign-in" in page.url
                     or "higgsfield.ai/quiz" in page.url
                     or _is_microsoft_auth_url(page.url)
@@ -1555,6 +1594,9 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         # the navigation buttons are not.  Check it on every
                         # retry so we do not reload away a usable popup.
                         try:
+                            if has_higgsfield_login_dialog(page):
+                                login_entry_ready = True
+                                break
                             microsoft_option = page.locator(
                                 'button:has-text("Continue with Microsoft"):visible'
                             )
@@ -1605,6 +1647,9 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                     except Exception:
                                         continue
                                 try:
+                                    if has_higgsfield_login_dialog(page):
+                                        login_entry_ready = True
+                                        break
                                     microsoft_option = page.locator(
                                         'button:has-text("Continue with Microsoft"):visible'
                                     )
@@ -1616,13 +1661,13 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                 if _is_microsoft_auth_url(page.url) or "higgsfield.ai/quiz" in page.url:
                                     break
                                 page.wait_for_timeout(500)
-                            if ms_btn_visible or _is_microsoft_auth_url(page.url) or "higgsfield.ai/quiz" in page.url:
+                            if login_entry_ready or ms_btn_visible or _is_microsoft_auth_url(page.url) or "higgsfield.ai/quiz" in page.url:
                                 break
                             print(f"{label} did not open Microsoft sign-in; trying the other button.")
                             accept_cookie_notice()
 
                         login_entry_ready = (
-                            ms_btn_visible
+                            login_entry_ready or ms_btn_visible
                             or "auth/sign-in" in page.url
                             or "higgsfield.ai/quiz" in page.url
                             or _is_microsoft_auth_url(page.url)
@@ -1664,8 +1709,10 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             break
                         if page.locator('button:has-text("Continue with Microsoft"):visible').count() > 0:
                             break
+                        if has_higgsfield_login_dialog(page):
+                            break
                         if _is_microsoft_auth_url(page.url):
-                            print(f"Đã phát hiện URL Microsoft sign-in sẵn ({page.url}), bỏ qua chờ popup!")
+                            print("Đã phát hiện trang Microsoft sign-in, bỏ qua chờ popup!")
                             break
                         wel_loc = page.locator("text=Welcome to Higgsfield")
                         if wel_loc.count() > 0 and wel_loc.first.is_visible():
@@ -1728,20 +1775,29 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                 raise RuntimeError("Could not check the signup Terms of Use consent")
                             if consent_checked is True:
                                 print("Checked Higgsfield signup consent")
-                            ms_btn = page.locator('button:has-text("Continue with Microsoft"):visible').first
-                            if not ms_btn.is_visible(timeout=1000):
-                                if not _is_microsoft_auth_url(page.url):
-                                    raise RuntimeError("Microsoft sign-in option did not appear after Login/Sign up")
+                            fallback_status = 'not_ready'
+                            for _ in range(15):
+                                ms_btn = page.locator('button:has-text("Continue with Microsoft"):visible').first
+                                if ms_btn.is_visible(timeout=500):
+                                    ms_btn.scroll_into_view_if_needed(timeout=1000)
+                                    ms_btn.click(timeout=3000, force=True)
+                                    print("Clicked 'Continue with Microsoft'!")
+                                    break
+                                if _is_microsoft_auth_url(page.url):
+                                    break
+                                fallback_status = start_higgsfield_microsoft_fallback(page)
+                                if fallback_status == 'started':
+                                    print("Đã mở đăng nhập Microsoft bằng phiên hiện tại.")
+                                    break
+                                page.wait_for_timeout(1000)
                             else:
-                                ms_btn.scroll_into_view_if_needed(timeout=1000)
-                                ms_btn.click(timeout=3000, force=True)
-                                print("Clicked 'Continue with Microsoft'!")
+                                raise RuntimeError(f"Không mở được Microsoft (trạng thái: {fallback_status})")
                         except Exception as e:
                             if not _is_microsoft_auth_url(page.url):
                                 leave_chrome_for_manual_login(f"Login entry did not reach Microsoft sign-in: {e}")
                                 return
                     else:
-                        print(f"Trang hiện tại đã ở Microsoft sign-in ({page.url}), tiếp tục đăng nhập...")
+                        print("Trang hiện tại đã ở Microsoft sign-in, tiếp tục đăng nhập...")
                     
                     # Đợi chuyển sang trang login.microsoftonline.com / login.live.com hoặc đợi đến khi avatar xuất hiện
                     try:
@@ -1754,7 +1810,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                 break
                             page.wait_for_timeout(500)
                     except: pass
-                    print(f"Current URL after waiting for redirect: {page.url}")
+                    print("Đã kiểm tra chuyển hướng đăng nhập.")
 
                     from urllib.parse import urlsplit
                     auth_url = urlsplit(page.url)
@@ -1780,7 +1836,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         page.wait_for_timeout(500)
                         if stop_for_manual_step():
                             return
-                        print(f"MS login page URL: {page.url}")
+                        print("Đang xử lý trang đăng nhập Microsoft.")
                         
                         # Kiểm tra ngay xem có nút "Use your password" / "Sử dụng mật khẩu" không
                         try:
@@ -2161,7 +2217,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             is_v2_account and recovery_email and not password_already_visible
                             and "almost there" in body_lower
                             and click_recovery_email_tile(
-                                page, recovery_email.rsplit("@", 1)[-1].lower()
+                                page, recovery_email
                             )
                         ):
                             recovery_code_requested = False
@@ -2250,7 +2306,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                     proof_value = (proof_radio.get_attribute("value") or "").lower()
                                     if (
                                         "||email||" in proof_value
-                                        and "@" + recovery_domain in proof_value
+                                        and recovery_option_matches(proof_value, recovery_email)
                                         and proof_radio.is_visible()
                                     ):
                                         proof_radio.check(timeout=3000)
@@ -2276,7 +2332,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                 except Exception as baseline_error:
                                     recovery_baseline_ready = False
                                     print(f"Recovery mailbox baseline error: {baseline_error}")
-                                if click_recovery_email_tile(page, recovery_domain):
+                                if click_recovery_email_tile(page, recovery_email):
                                     recovery_code_requested = False
                                     recovery_last_poll = 0.0
                                     recovery_last_web_code = ""
@@ -2286,6 +2342,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             recovery_choice = page.evaluate_handle(r"""([domain, prefix]) => {
                                 const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
                                 const nodes = [...document.querySelectorAll('button, a, [role="button"], [role="option"], div')];
+                                const addressPattern = /([a-z0-9._%+-]+)(?:[*•.…·]+)?@([a-z0-9.-]+\.[a-z]{2,})/ig;
                                 const matches = nodes.filter(el => {
                                     if (!visible(el)) return false;
                                     const text = (el.innerText || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -2296,8 +2353,11 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                         text.includes('enter the code') ||
                                         text.includes('nhập mã')
                                     ) return false;
-                                    return text.length < 180 && text.includes(domain) &&
-                                        (text.includes('email') || text.includes(prefix));
+                                    const hasMatchingAddress = [...text.matchAll(addressPattern)].some(match =>
+                                        match[1].startsWith(prefix) && match[2] === domain
+                                    );
+                                    addressPattern.lastIndex = 0;
+                                    return text.length < 180 && text.includes('email') && hasMatchingAddress;
                                 });
                                 return matches.sort((a, b) => a.childElementCount - b.childElementCount)[0] || null;
                             }""", [recovery_domain, recovery_prefix])
@@ -2845,7 +2905,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             else:
                                 page.goto(HIGGSFIELD_URL, wait_until="domcontentloaded", timeout=30000)
                         except Exception as callback_error:
-                            print(f"Watchdog callback reload: {callback_error}")
+                            print(f"Watchdog callback reload: {type(callback_error).__name__}")
                         watchdog_state = ""
                         watchdog_state_since = time.monotonic()
                         continue
@@ -3490,18 +3550,6 @@ def apply_extensions(req: ExtensionApplyReq):
             p.extensions = ext_str
         manager._save()
     return {"ok": True, "message": "Đã lưu tiện ích thành công!"}
-
-@router.put("/api/profiles/{profile_id}/name")
-def rename_profile(profile_id: str, payload: dict = Body(...)):
-    name = payload.get("name", "").strip()
-    if not name:
-        raise HTTPException(400, "Tên không được để trống")
-    ok = manager.update_profile_name(profile_id, name)
-    if not ok:
-        raise HTTPException(404, "Profile not found")
-    return {"ok": True, "name": name}
-
-
 
 @router.post('/api/profiles/{profile_id}/reload_tab')
 def reload_profile_tab(profile_id: str):

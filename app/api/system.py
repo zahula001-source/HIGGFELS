@@ -31,28 +31,19 @@ def health():
 
 @router.get("/api/profiles/free")
 def get_free_profile():
-    now_ts = time.time()
-    running_pids = set(list_running().keys())
-    for tid, task in list(video_tasks.items()):
-        if isinstance(task, dict) and task.get("status") in ["running", "pending"]:
-            pid = task.get("params", {}).get("profile_id")
-            created_ts = task.get("created_at_ts", 0)
-            if pid and (now_ts - created_ts > 15) and (pid not in running_pids or not is_running(pid)):
-                task["status"] = "error"
-                task["message"] = "Đã dừng (Chrome không còn mở)"
-                save_video_tasks_cache()
-            elif not pid and (now_ts - created_ts > 15):
-                task["status"] = "error"
-                task["message"] = "Đã dừng"
-                save_video_tasks_cache()
+    # This endpoint is called whenever a card is added. Browser workers can
+    # launch their own Chrome outside list_running(), including during startup.
+    # Looking up a free profile must never change another task's status.
+    from app.api.video import _video_worker_lock, _video_workers
 
-    used_profiles = set()
-    for task in video_tasks.values():
-        if task.get("status") in ["running", "pending"]:
-            pid = task.get("params", {}).get("profile_id")
-            if pid and (pid in running_pids or is_running(pid)):
+    with _video_worker_lock:
+        used_profiles = set(_video_workers)
+    used_profiles.update(list_running())
+    for task in tuple(video_tasks.values()):
+        if isinstance(task, dict) and task.get("status") in ("running", "pending"):
+            pid = (task.get("params") or {}).get("profile_id")
+            if pid:
                 used_profiles.add(pid)
-    used_profiles.update(running_pids)
     
     all_profiles = manager.list_profiles()
     free_profiles = [p.id for p in all_profiles if p.id not in used_profiles]

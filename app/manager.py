@@ -164,13 +164,25 @@ class ProfileManager:
         return False
 
     def update_profile_name(self, profile_id: str, new_name: str) -> bool:
-        p = self.get_profile(profile_id)
-        if p:
+        # Serialize the lookup, in-memory update and file write as one operation.
+        # Profile list refreshes and other API calls can otherwise replace the
+        # manager's list while a rename is being saved.
+        with self._lock:
+            p = self.get_profile(profile_id)
+            if not p:
+                return False
+
+            previous_name = p.name
+            previous_confirmation = p.video_name_confirmed
             p.name = new_name
             p.video_name_confirmed = True
-            self._save()
+            try:
+                self._save()
+            except Exception:
+                p.name = previous_name
+                p.video_name_confirmed = previous_confirmation
+                raise
             return True
-        return False
 
     def delete_profile(self, profile_id: str) -> bool:
         p = self.get_profile(profile_id)

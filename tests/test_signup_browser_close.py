@@ -141,6 +141,9 @@ class SignupBrowserCloseTests(unittest.TestCase):
             setattr(browser_module, name, Mock())
         browser_module.close_profile.return_value = {"status": "closed"}
         browser_module.profile_runtime_dir = lambda profile, engine: profile.user_data_dir
+        browser_module.profile_debug_ports = lambda runtime: [
+            int((Path(runtime) / "cdp_port.txt").read_text(encoding="utf-8").strip())
+        ] if (Path(runtime) / "cdp_port.txt").exists() else []
         browser_module.running_lock = threading.Lock()
         browser_module.running_browsers = {}
         self.close_profile = browser_module.close_profile
@@ -685,6 +688,34 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.close_profile.assert_not_called()
         self.api.read_free_gens.assert_not_called()
         self.assertNotIn('sau khi hoàn tất cập nhật', self.output.getvalue())
+
+    def test_new_login_panel_uses_microsoft_fallback_before_retrying_signup(self):
+        self.page.recover_otp = False
+        self.api.wait_video_login_state.return_value = False
+        self.api.video_login_state = Mock(return_value=False)
+        panel = {'open': False}
+        self.api.has_higgsfield_login_dialog = Mock(side_effect=lambda page: panel['open'])
+        self.api._check_higgsfield_signup_consent = Mock(return_value=None)
+        self.api.has_microsoft_password_lockout = Mock(return_value=True)
+        signup = Mock()
+        signup.first = signup
+        signup.is_visible.return_value = True
+        signup.click.side_effect = lambda **kwargs: panel.update(open=True)
+        original_locator = self.page.locator
+        self.page.locator = lambda selector: signup if selector == '.hfnav-auth-signup' else original_locator(selector)
+
+        def open_microsoft(page):
+            page.url = 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize'
+            return 'started'
+
+        self.api.start_higgsfield_microsoft_fallback = Mock(side_effect=open_microsoft)
+        self.start_signup(keep_open=True)
+        self.run_worker()
+
+        signup.click.assert_called_once()
+        self.api.start_higgsfield_microsoft_fallback.assert_called_once_with(self.page)
+        self.assertIn('Đã mở đăng nhập Microsoft bằng phiên hiện tại.', self.output.getvalue())
+        self.assertNotIn('Sign up did not open Microsoft sign-in', self.output.getvalue())
 
     def test_unfinished_video_stops_reloading_after_one_retry(self):
         self.page.recover_otp = False

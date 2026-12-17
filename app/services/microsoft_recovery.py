@@ -769,9 +769,33 @@ def click_other_ways_to_sign_in(page) -> bool:
     return False
 
 
-def click_recovery_email_tile(page, recovery_domain: str = "") -> bool:
-    """Choose a Fluent UI tile labelled 'Send a code to ...'."""
-    domain = str(recovery_domain or "").strip().lower()
+def recovery_option_matches(option_text: str, recovery_email: str) -> bool:
+    """Match a visible, possibly masked recovery address to the account data."""
+    target = str(recovery_email or "").strip().lower()
+    if "@" not in target:
+        return False
+    local_part, domain = target.rsplit("@", 1)
+    prefix = local_part[:2]
+    if len(prefix) != 2 or not domain:
+        return False
+    address_pattern = re.compile(
+        rf"(?<![a-z0-9._%+-])([a-z0-9._%+-]+)(?:[*•.…·]+)?@{re.escape(domain)}(?![a-z0-9.-])",
+        re.IGNORECASE,
+    )
+    return any(
+        match.group(1).lower().startswith(prefix)
+        for match in address_pattern.finditer(str(option_text or ""))
+    )
+
+
+def click_recovery_email_tile(page, recovery_email: str = "") -> bool:
+    """Click only the tile whose masked address matches the stored email."""
+    target = str(recovery_email or "").strip().lower()
+    domain = target.rsplit("@", 1)[-1] if "@" in target else ""
+    prefix = target.split("@", 1)[0][:2] if "@" in target else ""
+    if len(prefix) != 2 or not domain:
+        print("[click_recovery_tile] Missing recovery prefix; refusing ambiguous choice")
+        return False
     selectors = [
         '[data-testid="tile"][aria-label*="Send a code to" i]',
         '[data-testid="tile"]:has-text("Send a code to")',
@@ -787,50 +811,55 @@ def click_recovery_email_tile(page, recovery_domain: str = "") -> bool:
                 candidate = loc.nth(index)
                 if not candidate.is_visible(timeout=250):
                     continue
-                if domain:
-                    try:
-                        label = (candidate.get_attribute("aria-label") or "").lower()
-                        text = (candidate.inner_text(timeout=300) or "").lower()
-                        card_text = (candidate.text_content(timeout=300) or "").lower()
-                        if domain not in label and domain not in text and domain not in card_text:
-                            continue
-                    except Exception:
-                        pass
+                try:
+                    label = candidate.get_attribute("aria-label") or ""
+                    text = candidate.inner_text(timeout=300) or ""
+                    card_text = candidate.text_content(timeout=300) or ""
+                    if not recovery_option_matches(" ".join((label, text, card_text)), target):
+                        continue
+                except Exception:
+                    continue
                 candidate.scroll_into_view_if_needed(timeout=1000)
                 candidate.click(force=True, timeout=2500)
                 page.wait_for_timeout(700)
-                print(f"[click_recovery_tile] Clicked via selector: {sel}")
+                print(f"[click_recovery_tile] Clicked matching {prefix}*@{domain} option via selector: {sel}")
                 return True
         except Exception:
             pass
 
     try:
-        clicked = page.evaluate("""(domain) => {
+        clicked = page.evaluate("""([domain, prefix]) => {
             const visible = (el) => {
                 const style = window.getComputedStyle(el);
                 const rect = el.getBoundingClientRect();
                 return style.display !== 'none' && style.visibility !== 'hidden' &&
                     style.opacity !== '0' && rect.width > 0 && rect.height > 0;
             };
+            const addressPattern = /([a-z0-9._%+-]+)(?:[*•.…·]+)?@([a-z0-9.-]+\\.[a-z]{2,})/ig;
             const tiles = document.querySelectorAll(
                 '[data-testid="tile"], [role="group"][aria-label*="Send a code to" i]'
             );
             for (const tile of tiles) {
-                const label = (tile.getAttribute('aria-label') || '').toLowerCase();
-                const text = (tile.innerText || tile.textContent || '').replace(/\\s+/g, ' ').toLowerCase();
-                if (!visible(tile) || !text.includes('send a code to')) continue;
-                if (domain && !label.includes(domain) && !text.includes(domain)) continue;
+                const label = tile.getAttribute('aria-label') || '';
+                const text = (tile.innerText || tile.textContent || '').replace(/\\s+/g, ' ');
+                if (!visible(tile) || !text.toLowerCase().includes('send a code to')) continue;
+                const matchesTarget = [...(label + ' ' + text).matchAll(addressPattern)].some(match =>
+                    match[1].toLowerCase().startsWith(prefix) && match[2].toLowerCase() === domain
+                );
+                addressPattern.lastIndex = 0;
+                if (!matchesTarget) continue;
                 tile.click();
                 return true;
             }
             return false;
-        }""", domain)
+        }""", [domain, prefix])
         if clicked:
             page.wait_for_timeout(700)
-            print("[click_recovery_tile] Clicked via JS evaluation")
+            print(f"[click_recovery_tile] Clicked matching {prefix}*@{domain} option via JS evaluation")
             return True
     except Exception as error:
         print(f"[click_recovery_tile] JS error: {error}")
+    print(f"[click_recovery_tile] No visible tile matched {prefix}*@{domain}")
     return False
 
 
