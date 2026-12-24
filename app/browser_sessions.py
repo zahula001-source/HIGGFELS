@@ -2,7 +2,11 @@
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-BROWSER_LABELS = {"cloakbrowser": "CloakBrowser", "aliasmode": "AliasMode", "chrome": "Chrome + Extension"}
+STANDARD_ENGINES = {"playwright": "Playwright Chromium", "brave": "Brave"}
+BROWSER_LABELS = {
+    "cloakbrowser": "CloakBrowser", "aliasmode": "AliasMode", "chrome": "Chrome + Extension",
+    **STANDARD_ENGINES,
+}
 _OPENED = "tool_last_browser_open"
 _LOGIN = "tool_higgsfield_login"
 
@@ -32,6 +36,16 @@ def record_higgsfield_login(runtime_dir, signed_in):
                 pass
 
 
+def browser_last_opened(runtime_dir):
+    root = Path(runtime_dir)
+    for name in (_OPENED, "DevToolsActivePort", "Local State"):
+        try:
+            return (root / name).stat().st_mtime
+        except OSError:
+            continue
+    return 0
+
+
 def browser_session_info(runtime_dir):
     root = Path(runtime_dir)
     try:
@@ -42,9 +56,4 @@ def browser_session_info(runtime_dir):
 
     # Older installations did not save launch times. Use Chromium's own
     # startup files for those profiles. A prepared but unused directory has none.
-    for name in (_OPENED, "DevToolsActivePort", "Local State"):
-        try:
-            return (root / name).stat().st_mtime, signed_in
-        except OSError:
-            continue
-    return 0, signed_in
+    return browser_last_opened(root), signed_in

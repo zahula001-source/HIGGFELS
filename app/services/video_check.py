@@ -17,7 +17,8 @@ from app.core.config import BASE_DIR, STATIC_DIR, DATA_DIR, PROFILES_FILE
 from app.models import ProfileCreate, LaunchRequest
 from app.manager import manager
 from app.browser import launch_profile_with_fallback, close_profile, is_running, list_running, profile_debug_ports
-from app.browser_sessions import BROWSER_LABELS, record_browser_open, record_higgsfield_login
+from app.browser_sessions import BROWSER_LABELS, STANDARD_ENGINES, record_browser_open, record_higgsfield_login
+from app import standard_browsers
 from app.browser_settings import browser_launch_options
 from app.services.browser_navigation import install_vpn_welcome_guard, navigate_higgsfield
 from app.services.higgsfield_popups import install_upgrade_plan_guard
@@ -30,6 +31,7 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
     # Giữ metadata của task (đặc biệt profile_id) để nút Cancel + gen có thể
     # tìm đúng task kể cả khi giao diện bị khôi phục lại.
     browser_label = BROWSER_LABELS.get(engine, "Chrome")
+    standard = engine in STANDARD_ENGINES
     video_tasks[task_id] = {
         **video_tasks.get(task_id, {}),
         "status": "running",
@@ -61,12 +63,15 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
             ensure_profile_network_mode(profile, generate_ip=generate_ip, engine=engine, keep_other_engine=True)
             runtime_dir = profile_runtime_dir(profile, engine)
             browser_was_already_open = False
-            for port in profile_debug_ports(runtime_dir):
+            # A previous run may have left a port file now belonging to a different app.
+            ports = profile_debug_ports(runtime_dir) if not standard or profile_id in list_running() else []
+            for port in ports:
                 try:
                     browser = connect_profile_browser(p.chromium, f"http://127.0.0.1:{port}", timeout=3000)
                     context = browser.contexts[0]
                     connected_via_cdp = True
                     browser_was_already_open = True
+                    record_browser_open(runtime_dir)
                     print(f"Check Video: đã kết nối Chrome đang mở ({engine})", flush=True)
                     break
                 except Exception:
@@ -108,11 +113,12 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                     if (vpn_dir / "manifest.json").is_file():
                         extension_dirs.append(str(vpn_dir.resolve()))
                 from app.browser_settings import filter_proxy_extensions
-                extension_dirs = filter_proxy_extensions(extension_dirs, generate_ip=generate_ip)
+                profile_proxy = getattr(profile, "proxy", None)
+                extension_dirs = filter_proxy_extensions(extension_dirs, generate_ip=generate_ip, profile_proxy=bool(profile_proxy))
                 from app.extensions import pin_oneclick_extension
                 pin_oneclick_extension(runtime_dir)
                 from app.browser_settings import algodata_disabled
-                if algodata_disabled() and not generate_ip:
+                if algodata_disabled() and not generate_ip and not profile_proxy:
                     from app.extensions import direct_connection_extension
                     extension_dirs.append(direct_connection_extension(runtime_dir))
                 if extension_dirs:
@@ -126,27 +132,34 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                     args.append("--window-size=1366,768")
                     
                 from app.browser_settings import get_algo_proxy
-                raw_proxy = get_algo_proxy(profile.name)
-                if raw_proxy:
+                if profile_proxy:
+                    from app.fingerprint import get_proxy_dict
+                    raw_proxy = get_proxy_dict(profile_proxy)
+                    algo_proxy = raw_proxy
+                else:
+                    raw_proxy = get_algo_proxy(profile.name)
+                if raw_proxy and not profile_proxy:
                     from app.proxy_forwarder import start_forwarder
                     local_server = start_forwarder(raw_proxy)
                     algo_proxy = {"server": local_server}
-                else:
+                elif not raw_proxy:
                     algo_proxy = None
 
                 try:
                     from app.browser_settings import browser_launch_options, get_global_args
-                    args.extend(get_global_args(raw_proxy, engine=engine, generate_ip=generate_ip))
+                    args.extend(get_global_args(raw_proxy, engine=engine, generate_ip=generate_ip, profile_proxy=bool(profile_proxy)))
                     if engine == "cloakbrowser":
                         from app.browser_settings import BINARY
                         b_opts = {"executable_path": str(BINARY)}
                     elif engine == "aliasmode":
                         from app.aliasmode import ensure_binary
                         b_opts = {"executable_path": str(ensure_binary())}
+                    elif standard:
+                        b_opts = {"executable_path": str(standard_browsers.executable(p.chromium, engine))}
                     else:
                         b_opts = browser_launch_options()
                 except Exception:
-                    if engine == "aliasmode":
+                    if engine == "aliasmode" or standard:
                         raise
                     b_opts = {}
 
@@ -207,8 +220,9 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
             
             video_tasks[task_id]["browser_opened_at_ts"] = time.time()
             print(f"Check Video: Chrome đã sẵn sàng ({engine})", flush=True)
-            install_vpn_welcome_guard(context)
-            install_upgrade_plan_guard(context)
+            if not standard:
+                install_vpn_welcome_guard(context)
+                install_upgrade_plan_guard(context)
 
             # Tìm tab higgsfield.ai đã mở sẵn, nếu không có thì lấy tab đầu tiên
             page = None
@@ -217,6 +231,8 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                     page = pg
                     break
                     
+            if standard and connected_via_cdp:
+                page = context.new_page()
             if not page:
                 if context.pages:
                     page = context.pages[0]
@@ -225,7 +241,7 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                     
             # Đóng tất cả các tab khác (bao gồm cả about:blank hoặc tab khôi phục)
             for pg in context.pages:
-                if pg != page:
+                if pg != page and not standard:
                     try: pg.close()
                     except: pass
             
@@ -396,8 +412,9 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                     if task.get("force_stop"):
                         if task["status"] != "error":
                             task.update(status="error", message="🛑 Đã dừng theo yêu cầu!")
-                        try: context.close()
-                        except: pass
+                        if not (standard and connected_via_cdp):
+                            try: context.close()
+                            except: pass
                         return
                     if video_tasks.get(task_id, {}).get("cancel_and_gen_requested"):
                         print(f"--- Task {task_id} (Check) nhận lệnh Cancel + Gen. Thực thi thao tác...")
@@ -873,7 +890,7 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                 video_tasks[task_id].update(status="error", message="Không tìm thấy video nào!")
                 
             page.wait_for_timeout(2000)
-            if not connected_via_cdp:
+            if not standard and not connected_via_cdp:
                 try: context.close()
                 except: pass
     except Exception as e:
@@ -881,14 +898,23 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
         traceback.print_exc()
         message = str(e).splitlines()[0] if str(e) else type(e).__name__
         if context is None:
-            message = f"Không mở được Chrome ({engine}): {message}"
+            message = f"Không mở được {browser_label}: {message}" if standard else f"Không mở được Chrome ({engine}): {message}"
         task = video_tasks[task_id]
         if task["status"] != "error":
             task.update(status="error", message=message)
-        if context is not None and not connected_via_cdp:
+        if not standard and context is not None and not connected_via_cdp:
             try: context.close()
             except: pass
     finally:
+        if standard and context is not None:
+            try:
+                if connected_via_cdp:
+                    if 'page' in locals() and not page.is_closed():
+                        page.close()
+                else:
+                    context.close()
+            except Exception:
+                pass
         if p is not None:
             try: p.stop()
             except Exception: pass

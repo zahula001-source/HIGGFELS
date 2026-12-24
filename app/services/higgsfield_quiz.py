@@ -6,6 +6,8 @@ QUIZ_OPTIONS = (
     "Trending presets & apps", "Video generations", "Voiceover, music & dubbing",
     "Lipsync & Talking avatars", "Upscale", "Realistic AI avatars",
     "Image editing & Inpaint", "Image generations", "For personal use", "Viral content",
+    "Promote a business or product", "Grow my audience", "Create films & stories",
+    "Teach or explain something", "Create for personal use", "Explore what AI can do",
     "Beginner", "Intermediate", "Advanced", "Expert", "Instagram", "TikTok", "YouTube",
     "I'm new to this", "Prompting is hard", "Canvas", "MCP & CLI", "Marketing Studio",
     "Shorts studio", "Cinema Studio", "Supercomputer", "Viral content & UGC videos",
@@ -29,7 +31,7 @@ _SNAPSHOT = r"""options => {
         }
         return true;
     };
-    const enabled = el => !el.disabled && el.getAttribute('aria-disabled') !== 'true';
+    const enabled = el => !el.closest(':disabled, [aria-disabled="true"], [inert]');
     const labels = [...options].sort((a, b) => b.length - a.length);
     const answerLabel = el => {
         // innerText preserves the space between a block title and subtitle.
@@ -46,8 +48,9 @@ _SNAPSHOT = r"""options => {
     const answerSelector = 'button, [role="button"], [role="radio"], label, [tabindex="0"], div.cursor-pointer';
     const isAnswer = el => visible(el) && !el.closest('a, nav, header') && answerLabel(el);
     const headings = [...document.querySelectorAll('h1, h2')].filter(visible);
-    const heading = headings.find(el => /(?:how do you plan.*use higgsfield|what do you want.*(?:achieve with|try on) higgsfield)/i.test(norm(el.innerText)))
+    const heading = headings.find(el => /(?:how do you plan.*use higgsfield|what do you want.*(?:achieve with|try on|create with) higgsfield)/i.test(norm(el.innerText)))
         || headings[0];
+    const createQuestion = /^what do you want to create with higgsfield\??$/i.test(norm(heading?.innerText));
     const claim = location.origin === 'https://higgsfield.ai' && /^\/quiz\/?$/.test(location.pathname)
         && headings.some(el => /^claim\s+(?:your\s+)?username(?:\b|to get started)/i.test(norm(el.innerText)));
     let root = heading?.closest('[data-quiz-mobile-question="true"]');
@@ -82,17 +85,44 @@ _SNAPSHOT = r"""options => {
     const consentChecked = !!consent && (consent.checked === true || consent.getAttribute('aria-checked') === 'true');
     const completed = !claim && headings.some(el => /^(?:congratulations[!.]?|you['’]re all set[!.]?)$/i.test(norm(el.innerText)));
     const found = [];
-    for (const el of root.querySelectorAll(answerSelector)) {
-        if (!isAnswer(el) || found.some(item => item.element.contains(el))) continue;
+    const checkedSelector = '[role="checkbox"][aria-checked="true"], [role="radio"][aria-checked="true"], input[type="checkbox"]:checked, input[type="radio"]:checked, [data-state="checked"], [data-selected="true"], [aria-pressed="true"]';
+    const register = (el, text) => {
         const wrapper = el.closest('.relative.min-w-0') || el.parentElement;
-        const checkedSelector = '[role="checkbox"][aria-checked="true"], [role="radio"][aria-checked="true"], input[type="checkbox"]:checked, input[type="radio"]:checked';
         // A row can contain multiple cards; a sibling's radio is not ours.
         const checked = el.querySelector(checkedSelector) || (wrapper?.querySelectorAll(answerSelector).length === 1 && wrapper.querySelector(checkedSelector));
-        const selected = el.getAttribute('aria-pressed') === 'true' || el.getAttribute('aria-checked') === 'true'
-            || el.getAttribute('data-state') === 'checked' || el.getAttribute('data-selected') === 'true' || !!checked;
+        const selected = el.matches(checkedSelector) || el.getAttribute('aria-checked') === 'true' || !!checked;
         const marker = 'answer-' + found.length;
         el.setAttribute('data-hf-quiz-option', marker);
-        found.push({element:el, marker, text:answerLabel(el), selected, enabled:enabled(el)});
+        found.push({element:el, marker, text, selected, enabled:enabled(el)});
+    };
+    for (const el of root.querySelectorAll(answerSelector)) {
+        if (!isAnswer(el) || found.some(item => item.element.contains(el))) continue;
+        register(el, answerLabel(el));
+    }
+    // Some versions use plain div/span rows rather than semantic buttons.
+    // Limit this fallback to the known question and exact answer labels.
+    if (createQuestion) {
+        const createLabels = ['Promote a business or product', 'Grow my audience', 'Create films & stories',
+            'Teach or explain something', 'Create for personal use', 'Explore what AI can do'];
+        for (const label of createLabels) {
+            if (found.some(item => item.text === label)) continue;
+            const leaves = [...document.querySelectorAll('span, p, div')].filter(el =>
+                visible(el) && !el.closest('a, nav, header') && norm(el.innerText) === label &&
+                ![...el.children].some(child => norm(child.innerText) === label));
+            for (const leaf of leaves) {
+                let target = leaf;
+                for (let row = leaf.parentElement; row && row !== document.body; row = row.parentElement) {
+                    if (norm(row.innerText) !== label) break;
+                    if (row.matches('button, [role="button"], [role="radio"], label, [tabindex="0"]') ||
+                        row.querySelector('input[type="checkbox"], input[type="radio"], [role="checkbox"], [role="radio"], [data-state]')) {
+                        target = row;
+                        break;
+                    }
+                }
+                if (found.some(item => item.element.contains(target) || target.contains(item.element))) continue;
+                register(target, label);
+            }
+        }
     }
     const nextSelector = 'button, [role="button"], input[type="submit"]';
     // On mobile the fixed Continue bar is a sibling of the question, and on
@@ -113,7 +143,7 @@ _SNAPSHOT = r"""options => {
         url:location.href,
         step:[location.href, norm(heading?.textContent), norm(progress?.innerText), found.map(item => item.text).sort().join('|')].join('\n'),
         options:found.map(({element, ...item}) => item), next:!!next,
-        claim, consentChecked, completed,
+        claim, consentChecked, completed, requireAnswer:createQuestion,
     };
 }"""
 
@@ -181,16 +211,16 @@ def handle_quiz_step(page, state=None, log=print):
         candidates = [item for item in before["options"] if item["enabled"]]
         # An enabled Continue is ready to advance even if the site's selected
         # card uses a label or state attribute we do not recognize yet.
-        if before["options"] and not selected and not before["next"]:
+        if before["options"] and not selected and (not before["next"] or before["requireAnswer"]):
             if not candidates:
                 return False  # Hydration/animation has not enabled the cards yet.
-            choice = next((item for label in ("For personal use", "Just exploring")
+            choice = next((item for label in ("Create for personal use", "For personal use", "Just exploring")
                            for item in candidates if item["text"] == label), candidates[0])["text"]
             for strategy in ("locator", "mouse", "javascript"):
                 current = _snapshot(page)
                 if current["step"] != before["step"]:
                     return True
-                if any(item["selected"] for item in current["options"]) or current["next"]:
+                if any(item["selected"] for item in current["options"]) or (current["next"] and not before["requireAnswer"]):
                     selected = True
                     break
                 target = next((item for item in current["options"] if item["text"] == choice and item["enabled"]), None)
@@ -208,7 +238,7 @@ def handle_quiz_step(page, state=None, log=print):
                     selected = True
                     log(f"Quiz: đã xác nhận chọn '{choice}' ({strategy})")
                     break
-            if not selected and not _snapshot(page)["next"]:
+            if not selected and (before["requireAnswer"] or not _snapshot(page)["next"]):
                 return False
 
         # A selected answer may render Continue a little later. Leave it selected.

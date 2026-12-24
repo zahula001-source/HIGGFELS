@@ -137,6 +137,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
             "launch_profile_with_fallback", "close_profile", "is_running", "list_running",
             "prepare_chrome_136_profile",
             "ensure_profile_network_mode",
+            "register_runner_exit_callback", "last_profile_engine",
         ):
             setattr(browser_module, name, Mock())
         browser_module.close_profile.return_value = {"status": "closed"}
@@ -145,7 +146,10 @@ class SignupBrowserCloseTests(unittest.TestCase):
             int((Path(runtime) / "cdp_port.txt").read_text(encoding="utf-8").strip())
         ] if (Path(runtime) / "cdp_port.txt").exists() else []
         browser_module.running_lock = threading.Lock()
-        browser_module.running_browsers = {}
+        self.runner = Mock(pid=123, profile_dir=str(profile_dir))
+        self.runner.poll.return_value = None
+        browser_module.running_browsers = {self.profile.id: self.runner}
+        browser_module.list_running.return_value = {self.profile.id: self.runner.pid}
         self.close_profile = browser_module.close_profile
         modules = patch.dict(sys.modules, {
             "app.manager": manager_module, "app.browser": browser_module,
@@ -204,6 +208,64 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.assertFalse(self.api._is_microsoft_security_key_challenge(
             "https://higgsfield.ai/ai/video?model=genjutsu"
         ))
+
+    def test_passkey_intro_clicks_only_the_visible_next_button(self):
+        next_button = Mock()
+        next_button.is_visible.return_value = True
+        next_button.is_enabled.return_value = True
+        buttons = Mock()
+        buttons.count.return_value = 1
+        buttons.nth.return_value = next_button
+        page = Mock()
+        page.url = "https://account.live.com/interrupt"
+        page.locator.return_value.inner_text.return_value = (
+            "Sign in faster with your face, fingerprint, or PIN. "
+            "Create a passkey to sign in to your account."
+        )
+        page.get_by_role.return_value = buttons
+
+        self.assertTrue(self.api._click_microsoft_passkey_intro_next(page))
+        page.get_by_role.assert_called_once_with("button", name="Next", exact=True)
+        next_button.click.assert_called_once()
+
+        page.url = "https://example.com/interrupt"
+        self.assertFalse(self.api._click_microsoft_passkey_intro_next(page))
+        self.assertEqual(next_button.click.call_count, 1)
+        page.url = "https://account.live.com/interrupt"
+        page.locator.return_value.inner_text.return_value = "Help us protect your account. Add email."
+        self.assertFalse(self.api._click_microsoft_passkey_intro_next(page))
+        self.assertEqual(next_button.click.call_count, 1)
+
+    def test_passkey_intro_advances_once_and_does_not_cancel_windows_security(self):
+        self.page.recover_otp = False
+        original_wait = self.page.wait_for_timeout
+
+        def wait(milliseconds):
+            if milliseconds == 800 and self.page.stage == "initial":
+                self.page.stage = "passkey-intro"
+                self.page.url = "https://account.live.com/interrupt"
+            elif milliseconds == 1000 and self.page.stage == "passkey-challenge":
+                self.page.stage = "done"
+                self.page.url = VIDEO_URL
+            else:
+                original_wait(milliseconds)
+
+        def click_next(page):
+            page.stage = "passkey-challenge"
+            page.url = "https://login.microsoft.com/consumers/fido/create"
+            return True
+
+        self.page.wait_for_timeout = wait
+        self.api._is_microsoft_passkey_intro = Mock(side_effect=lambda page: page.stage == "passkey-intro")
+        self.api._click_microsoft_passkey_intro_next = Mock(side_effect=click_next)
+        self.api._dismiss_microsoft_security_key_challenge = Mock()
+        self.api._send_escape_to_foreground_security_prompt = Mock(return_value=False)
+        self.start_signup(keep_open=False)
+        self.run_worker()
+
+        self.api._click_microsoft_passkey_intro_next.assert_called_once_with(self.page)
+        self.api._dismiss_microsoft_security_key_challenge.assert_not_called()
+        self.assertNotIn("Temp email for verification", self.output.getvalue())
 
     def test_signup_consent_is_checked_only_when_present_and_unchecked(self):
         consent = Mock()
@@ -370,11 +432,50 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.run_worker()
         self.api.fetch_roundcube_messages.assert_called_once()
         self.api.read_code_in_fviainboxes_tab.assert_called_once()
+        self.assertEqual(self.api.read_free_gens.call_args_list[0].kwargs["timeout_ms"], self.api.FREE_GEN_AUTO_FIRST_WAIT_MS)
+        self.assertEqual(self.api.read_free_gens.call_args.kwargs["timeout_ms"], self.api.FREE_GEN_AUTO_RETRY_WAIT_MS)
+        self.assertEqual(self.api.read_free_gens.call_args.kwargs["negative_grace_ms"], self.api.FREE_GEN_AUTO_NEGATIVE_GRACE_MS)
         self.assertIn("123456", self.page.filled)
         self.assertEqual(self.profile.notes, "free gen 1 480p")
         self.close_profile.assert_called_once_with(self.profile.id)
         self.playwright.stop.assert_called_once()
         self.assertIn("Đã đóng Chrome", self.output.getvalue())
+
+    def test_password_unavailable_chooses_recovery_then_processes_otp(self):
+        self.page.recover_otp = False
+        original_wait = self.page.wait_for_timeout
+
+        def wait(milliseconds):
+            if milliseconds == 800 and self.page.stage == "initial":
+                self.page.stage = "password-unavailable"
+                self.page.url = "https://login.live.com/"
+            else:
+                original_wait(milliseconds)
+
+        def select_recovery(page, address, **kwargs):
+            self.assertEqual(address, "backup@fviainboxes.com")
+            self.assertTrue(kwargs["require_unique"])
+            kwargs["before_click"]()
+            page.stage = "proof"
+            page.url = "https://account.live.com/proofs/Verify"
+            return True
+
+        self.page.wait_for_timeout = wait
+        self.api.has_microsoft_password_unavailable = Mock(
+            side_effect=lambda page: page.stage == "password-unavailable"
+        )
+        self.api.click_recovery_email_tile = Mock(side_effect=select_recovery)
+        self.start_signup()
+        self.run_worker()
+
+        self.api.click_recovery_email_tile.assert_called_once()
+        self.assertEqual(self.api.click_recovery_email_tile.call_args.args,
+                         (self.page, "backup@fviainboxes.com"))
+        self.assertTrue(self.api.click_recovery_email_tile.call_args.kwargs["require_unique"])
+        self.assertIn("backup@fviainboxes.com", self.page.filled)
+        self.assertIn("123456", self.page.filled)
+        self.assertEqual(self.profile.notes, "free gen 1 480p")
+        self.close_profile.assert_called_once_with(self.profile.id)
 
     def test_preserves_explicit_keep_chrome_after_successful_check(self):
         self.start_signup(keep_open=True)
@@ -392,8 +493,10 @@ class SignupBrowserCloseTests(unittest.TestCase):
 
         self.run_worker()
 
-        self.api.has_seedance_free_seconds_offer.assert_called_once_with(self.page)
-        self.assertEqual(self.api.read_free_gens.call_count, 4)
+        self.api.has_seedance_free_seconds_offer.assert_called_once_with(
+            self.page, timeout_ms=self.api.FREE_GEN_OFFER_WAIT_MS,
+        )
+        self.assertEqual(self.api.read_free_gens.call_count, 6)
         self.assertEqual(self.page.goto.call_args_list[-1].args[0], VIDEO_URL)
         self.assertEqual(self.profile.notes, "seedance 2.5-60s")
         self.close_profile.assert_called_once_with(self.profile.id)
@@ -443,13 +546,13 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.thread.start.assert_called_once()
         self.run_worker()
 
-    def test_regular_check_still_tags_and_closes_when_switch_never_loads(self):
+    def test_regular_check_preserves_note_and_closes_when_switch_never_loads(self):
         self.page.recover_otp = False
         self.api.read_free_gens.return_value = None
         self.start_signup(keep_open=False)
         self.run_worker()
-        self.assertEqual(self.api.read_free_gens.call_count, 4)
-        self.assertEqual(self.profile.notes, "không free")
+        self.assertEqual(self.api.read_free_gens.call_count, 6)
+        self.assertEqual(self.profile.notes, "")
         self.close_profile.assert_called_once_with(self.profile.id)
 
     def test_check_free_gen_falls_back_to_genjutsu_lite(self):
@@ -458,12 +561,14 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.api.read_free_gens.side_effect = [
             None,
             None,
+            None,
+            {"count": 1, "enabled": True, "disabled": False},
             {"count": 1, "enabled": True, "disabled": False}
         ]
         self.api.read_quality = Mock(return_value="720p")
         self.start_signup(keep_open=False)
         self.run_worker()
-        self.assertEqual(self.api.read_free_gens.call_count, 3)
+        self.assertEqual(self.api.read_free_gens.call_count, 5)
         self.api.has_seedance_free_seconds_offer.assert_not_called()
         self.assertEqual(self.profile.notes, "free gen 1 720p lite")
         self.close_profile.assert_called_once_with(self.profile.id)
@@ -490,6 +595,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.start_signup(manual_open=True)
         self.run_worker()
         self.assertEqual(self.api.read_free_gens.call_count, 1)
+        self.assertEqual(self.api.read_free_gens.call_args.kwargs["timeout_ms"], 12000)
         self.assertEqual(self.page.url, VIDEO_URL)
         self.assertEqual(self.profile.notes, "free gen 1 480p")
         self.page.reload.assert_not_called()

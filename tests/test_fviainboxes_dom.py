@@ -1,5 +1,6 @@
 """Browser regression checks using intercepted local HTML, no real mailbox."""
 import unittest
+from unittest.mock import patch
 from playwright.sync_api import sync_playwright
 
 from app.services.microsoft_recovery import (
@@ -118,6 +119,60 @@ def check_dom_clicks_ignore_overlay_and_read_latest_email(retry):
 
 
 class FviainboxesDomTests(unittest.TestCase):
+    def test_selected_microsoft_sign_in_code_badge(self):
+        html = """
+        <input id="username" name="username">
+        <button type="submit"><span>Get Email</span></button>
+        <aside>advertisement 📋 999999</aside>
+        <div class="reading-pane">
+          <h3>Your Microsoft account sign-in code</h3>
+          <span>account-security-noreply@accountprotection.microsoft.com</span>
+          <button aria-label="Copy sign-in code">📋 135790</button>
+        </div>
+        """
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                context = browser.new_context()
+                context.route("**/*", lambda route: route.fulfill(content_type="text/html", body=html))
+                page = context.new_page()
+                page.goto("https://fviainboxes.com/")
+                with patch("app.services.stealth.solve_cloudflare_turnstile", return_value=False):
+                    self.assertEqual(read_code_in_fviainboxes_tab(
+                        context, "sample@fviainboxes.com", timeout_ms=2000,
+                    ), "135790")
+                    with self.assertRaises(TimeoutError):
+                        read_code_in_fviainboxes_tab(
+                            context, "sample@fviainboxes.com", timeout_ms=500,
+                            exclude_codes={"135790"},
+                        )
+            finally:
+                browser.close()
+
+    def test_accepts_new_code_rendered_immediately_after_refresh(self):
+        html = """
+        <input id="username" name="username">
+        <button type="submit" onclick="document.querySelector('#badge').textContent='📋 246802'"><span>Get Email</span></button>
+        <div class="reading-pane">
+          <h3>Microsoft account security code</h3>
+          <span>account-security-noreply@accountprotection.microsoft.com</span>
+          <button id="badge" aria-label="Copy security code">📋 135790</button>
+        </div>
+        """
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                context = browser.new_context()
+                context.route("**/*", lambda route: route.fulfill(content_type="text/html", body=html))
+                page = context.new_page()
+                page.goto("https://fviainboxes.com/")
+                with patch("app.services.stealth.solve_cloudflare_turnstile", return_value=False):
+                    self.assertEqual(read_code_in_fviainboxes_tab(
+                        context, "sample@fviainboxes.com", timeout_ms=2000, exclude_codes={"135790"},
+                    ), "246802")
+            finally:
+                browser.close()
+
     def test_chinese_microsoft_code_extraction(self):
         from app.services.microsoft_recovery import _extract_microsoft_code
 
@@ -293,6 +348,7 @@ Microsoft Corporation, One Microsoft Way, Redmond, WA 98052
 
         # Test các biến thể khác
         self.assertEqual(_extract_microsoft_code("Your single-use code is: 123456"), "123456")
+        self.assertEqual(_extract_microsoft_code("Your sign-in code is: 135790"), "135790")
         self.assertEqual(_extract_microsoft_code("Security code: 825827"), "825827")
         self.assertEqual(_extract_microsoft_code("Mã dùng một lần của bạn là: 654321"), "654321")
 

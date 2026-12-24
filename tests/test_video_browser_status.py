@@ -106,31 +106,31 @@ class VideoCheckEngineTests(unittest.TestCase):
             self.assertEqual(worker.call_args.kwargs["engine"], selected)
             return selected
 
-    def test_only_confirmed_login_wins_even_if_other_engine_opened_later(self):
+    def test_requested_engine_is_respected_even_when_other_session_is_signed_in(self):
         for signed_in, other in (("cloakbrowser", "aliasmode"), ("aliasmode", "cloakbrowser")):
             with self.subTest(signed_in=signed_in):
                 self.open_profile(signed_in, 10, True)
                 self.open_profile(other, 20, False)
-                self.assertEqual(self.check(other), signed_in)
+                self.assertEqual(self.check(other), other)
 
     def test_two_signed_in_engines_use_latest_actual_open(self):
         self.open_profile("cloakbrowser", 10, True)
         self.open_profile("aliasmode", 20, True)
-        self.assertEqual(self.check("cloakbrowser"), "aliasmode")
+        self.assertEqual(self.check("cloakbrowser"), "cloakbrowser")
         self.open_profile("cloakbrowser", 30, True)
-        self.assertEqual(self.check("aliasmode"), "cloakbrowser")
+        self.assertEqual(self.check("aliasmode"), "aliasmode")
 
     def test_legacy_successful_video_identifies_engine_with_session(self):
         self.open_profile("cloakbrowser", 10, legacy=True)
         self.open_profile("aliasmode", 20, legacy=True)
-        self.assertEqual(self.check("cloakbrowser"), "aliasmode")
+        self.assertEqual(self.check("cloakbrowser"), "cloakbrowser")
         video.video_tasks["legacy"] = {
             "status": "success",
             "params": {"profile_id": self.profile.id, "browser_engine": "cloakbrowser"},
         }
-        self.assertEqual(self.check("aliasmode"), "cloakbrowser")
+        self.assertEqual(self.check("aliasmode"), "aliasmode")
         self.open_profile("cloakbrowser", 30, False)
-        self.assertEqual(self.check("cloakbrowser"), "aliasmode")
+        self.assertEqual(self.check("cloakbrowser"), "cloakbrowser")
 
     def test_new_profile_and_explicit_chrome_choice_use_dropdown(self):
         self.assertEqual(self.check("aliasmode"), "aliasmode")
@@ -146,11 +146,12 @@ class VideoCheckEngineTests(unittest.TestCase):
         }
         self.assertEqual(self.check("aliasmode", recheck_task_id="scheduled"), "cloakbrowser")
 
-    def test_check_can_launch_separate_runtime_without_closing_other_engine(self):
-        process = SimpleNamespace(launch_request=SimpleNamespace(engine="aliasmode"))
+    def test_check_cannot_switch_engine_while_profile_is_open(self):
+        process = SimpleNamespace(launch_request=SimpleNamespace(engine="aliasmode"), poll=lambda: None)
         with patch.dict(running_browsers, {self.profile.id: process}, clear=True), \
              patch("app.browser.close_profile") as close:
-            ensure_profile_network_mode(self.profile, engine="cloakbrowser", keep_other_engine=True)
+            with self.assertRaisesRegex(RuntimeError, "Đóng cửa sổ"):
+                ensure_profile_network_mode(self.profile, engine="cloakbrowser", keep_other_engine=True)
         close.assert_not_called()
 
     def test_check_cannot_interrupt_a_create_worker_that_is_opening_chrome(self):

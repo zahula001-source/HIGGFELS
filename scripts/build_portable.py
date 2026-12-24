@@ -3,6 +3,9 @@ import os, sys, zipfile, importlib.metadata as md
 from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from app.standard_browsers import BRAVE_FOLDER
+from playwright.sync_api import sync_playwright
 PY = Path(sys.base_prefix)
 SITE = PY / 'Lib' / 'site-packages'
 OUT = Path(os.environ.get('HIGGSFIELD_ZIP_OUTPUT', ROOT / 'Higgsfield-VIDEOAI-Windows-moi.zip'))
@@ -46,8 +49,18 @@ for name in ('chrome-136','aliasmode-v155.0.8059.85-aliasmode.5'):
 cloak = Path.home()/'.cloakbrowser'/'chromium-146.0.7680.177.5'
 if not (cloak/'chrome.exe').is_file(): raise RuntimeError('Missing CloakBrowser')
 tree(cloak, 'data/browser_bins/cloakbrowser-146.0.7680.177.5')
+with sync_playwright() as pw:
+    chromium = Path(pw.chromium.executable_path)
+    if not chromium.is_file():
+        raise RuntimeError('Missing Playwright Chromium. Run python -m playwright install chromium')
+    tree(chromium.parent, 'data/browser_bins/playwright-chromium')
+brave = ROOT / 'data' / 'browser_bins' / BRAVE_FOLDER
+if (brave / 'brave.exe').is_file():
+    tree(brave, 'data/browser_bins/' + BRAVE_FOLDER)
 launcher = '@echo off\r\ncd /d "%~dp0"\r\nset PYTHONUTF8=1\r\nstart "" http://localhost:5333\r\n"%~dp0runtime\\python.exe" -X utf8 main.py\r\necho.\r\necho Tool da dung.\r\npause\r\n'
 guide = 'HIGGSFIELD VIDEOAI - WINDOWS 64 BIT\r\n\r\nGiai nen toan bo file ZIP vao thu muc co quyen ghi.\r\nChay Chay_Tool.bat. Cho tool khoi dong va vao http://localhost:5333.\r\nDong cua so dong lenh de tat tool. Can ket noi Internet de su dung Higgsfield.\r\nBan nay khong kem tai khoan, profile, cookie, cau hinh VPN rieng hay lich su may cu. Tu nhap tai khoan moi tren may moi.\r\nDu lieu moi duoc luu trong thu muc data cua ban giai nen. Giu lai thu muc nay khi chuyen may.\r\nCac chuc nang VPN ung dung ben ngoai can cai va dang nhap VPN tuong ung tren may moi.\r\n'
+if not (brave / 'brave.exe').is_file():
+    guide += 'De dung Brave, cai Brave tu https://brave.com/download/ tren may nay.\r\n'
 print('Packaging',len(files),'files; packages:', ', '.join(sorted(seen)), flush=True)
 with zipfile.ZipFile(OUT, 'w', zipfile.ZIP_DEFLATED, compresslevel=5, allowZip64=True) as z:
     for name, path in files.items(): z.write(path, name)

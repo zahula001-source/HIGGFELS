@@ -49,7 +49,7 @@ class AliasModeTests(unittest.TestCase):
                                                 profile.fingerprint, port=12345, engine="aliasmode")
             compile(script, "runner.py", "exec")
             self.assertIn("--fingerprint=12345", script)
-            self.assertIn("engine in ('chrome', 'aliasmode')", script)
+            self.assertIn("engine in ('chrome', 'aliasmode', 'playwright', 'brave')", script)
 
     def test_runner_launches_and_exposes_cdp(self):
         name = "aliascheck" + uuid.uuid4().hex[:12]

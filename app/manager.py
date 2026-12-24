@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Dict
 from .models import Profile, ProxyConfig
+from .browser_sessions import STANDARD_ENGINES
 from .fingerprint import generate_fingerprint
 
 BASE_DIR = Path(__file__).parent.parent
@@ -194,12 +195,10 @@ class ProfileManager:
                 shutil.rmtree(p.user_data_dir)
         except:
             pass
-        try:
-            alt_c136 = BROWSERS_DIR / f"chrome136_{profile_id}"
-            if alt_c136.exists():
-                shutil.rmtree(alt_c136)
-        except:
-            pass
+        for prefix in ("chrome136", *STANDARD_ENGINES):
+            runtime = BROWSERS_DIR / f"{prefix}_{profile_id}"
+            if runtime.resolve().parent == BROWSERS_DIR.resolve() and runtime.is_dir():
+                shutil.rmtree(runtime, ignore_errors=True)
         self.profiles = [x for x in self._load() if x.id != profile_id]
         self._save()
         return True

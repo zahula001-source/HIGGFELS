@@ -55,4 +55,18 @@ if __name__ == "__main__":
 
 -> Truy cập giao diện tại: http://localhost:5333
     """)
-    uvicorn.run("main:app", host="0.0.0.0", port=5333, reload=False)
+    if "--open-browser" in sys.argv:
+        from threading import Thread
+        from scripts.open_dashboard import existing_tool_is_ready, open_dashboard, open_when_started
+
+        if existing_tool_is_ready():
+            print("Tool da chay; dang mo giao dien hien tai.", flush=True)
+            if not open_dashboard():
+                print("Khong mo duoc trinh duyet. Hay mo http://localhost:5333 thu cong.", flush=True)
+        else:
+            config = uvicorn.Config("main:app", host="0.0.0.0", port=5333, reload=False)
+            server = uvicorn.Server(config)
+            Thread(target=open_when_started, args=(server,), daemon=True).start()
+            server.run()
+    else:
+        uvicorn.run("main:app", host="0.0.0.0", port=5333, reload=False)

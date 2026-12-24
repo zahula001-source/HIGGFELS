@@ -231,6 +231,12 @@
       box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.2);
     }
 
+    .card.profile-jump-highlight {
+      outline: 3px solid #38bdf8;
+      outline-offset: 2px;
+      box-shadow: 0 0 20px rgba(56, 189, 248, 0.7) !important;
+    }
+
     .card.bundle-profile {
       border: 2px solid #eab308 !important;
       box-shadow: 0 0 14px rgba(234, 179, 8, 0.28) !important;
@@ -634,6 +640,23 @@
     .profile-picker-panel select { margin-top:5px;padding:2px;height:min(240px,38vh); }
     .profile-picker-panel option { padding:4px; }
     .profile-picker-empty { padding:8px;font-size:12px;color:#94a3b8; }
+    .video-profile-controls {
+      display:grid;
+      grid-template-columns:repeat(4, minmax(0, 1fr));
+      gap:6px;
+      align-items:center;
+    }
+    .video-profile-controls .profile-picker,
+    .video-profile-controls .video-browser-picker { grid-column:span 2; min-width:0; }
+    .video-profile-controls .video-browser-picker { display:flex; align-items:center; gap:4px; color:#cbd5e1; font-size:11px; margin:0; }
+    .video-browser-picker select {
+      width:100%; min-width:0; height:40px; background:#1e293b; color:#fff;
+      border:1px solid #475569; border-radius:5px; font-size:11px; padding:3px;
+    }
+    .video-profile-controls > .btn,
+    .video-profile-controls > .timer-dropdown-container,
+    .video-profile-controls > .timer-dropdown-container > .btn { width:100%; min-width:0; }
+    .video-profile-controls > .btn { white-space:nowrap; justify-content:center; }
     .video-prompt-expanded {
       position:absolute;inset:8px;width:calc(100% - 16px);height:calc(100% - 16px) !important;
       z-index:120;box-sizing:border-box;font-size:14px;line-height:1.5;
@@ -900,7 +923,7 @@
             style="background:#450a0a; border:1px solid #dc2626; color:#fca5a5;">🗑️ Xóa Hàng Loạt</button>
           <button class="btn btn-ghost" onclick="manageExtensions(null)"
             style="background:#0f172a; border: 1px solid #475569;">🧩 Tiện Ích</button>
-          <button class="btn btn-ghost" onclick="openBatchCheckFreeGenModal()"
+          <button class="btn btn-ghost legacy-browser-only" onclick="openBatchCheckFreeGenModal()"
             style="border:1px solid #10b981; color:#10b981; font-weight: bold; background: rgba(16,185,129,0.1);">🔍
             Check Free Gen</button>
 
@@ -958,28 +981,39 @@
 
           <span style="color:#334155;">|</span>
 
-          <div style="display:flex; align-items:center; gap:6px; cursor:pointer;"
-            onclick="const chk=document.getElementById('globalSequentialSignup'); chk.checked=!chk.checked; localStorage.setItem('globalSequentialSignup', chk.checked); updateSignup1v1UI();">
+          <div id="signupConcurrencyControl" style="display:flex;position:relative;align-items:center;gap:6px;"
+            oncontextmenu="openSignupConcurrencyMenu(event)">
             <input type="checkbox" id="globalSequentialSignup"
               onchange="localStorage.setItem('globalSequentialSignup', this.checked); updateSignup1v1UI();"
-              onclick="event.stopPropagation();" style="cursor:pointer;accent-color:#a855f7;">
-            <label for="globalSequentialSignup"
+              style="cursor:pointer;accent-color:#a855f7;">
+            <label id="signupConcurrencyLabel" for="globalSequentialSignup"
               style="font-size:12px; cursor:pointer; color:#c084fc; font-weight:600; margin:0;"
-              title="Bật: Chỉ tạo 1 acc duy nhất 1 thời điểm. Các thẻ bấm sau sẽ đổi màu tím chờ đợi và chạy tuần tự.">⚡
-              Tạo 1:1</label>
+              title="Bật hàng đợi; chuột phải để chọn số tài khoản chạy cùng lúc">⚡ Tạo 1:1</label>
+            <button type="button" class="btn btn-ghost" aria-label="Chọn số tài khoản tạo cùng lúc"
+              aria-haspopup="menu" aria-expanded="false" id="signupConcurrencyMenuButton"
+              onclick="openSignupConcurrencyMenu(event)" style="padding:0 4px;font-size:11px;color:#c084fc;">▾</button>
+            <div id="signupConcurrencyMenu" role="menu" hidden
+              style="position:absolute;top:calc(100% + 6px);left:0;z-index:1000;min-width:220px;padding:6px;background:#1e1b4b;border:1px solid #7c3aed;border-radius:8px;box-shadow:0 8px 20px #0009;">
+              <button type="button" role="menuitemradio" data-signup-limit="1" onclick="setSignupConcurrency(1)" class="btn btn-ghost" style="width:100%;padding:7px;text-align:left;">Tạo 1:1 — 1 tài khoản</button>
+              <button type="button" role="menuitemradio" data-signup-limit="2" onclick="setSignupConcurrency(2)" class="btn btn-ghost" style="width:100%;padding:7px;text-align:left;">Tạo 2:2 — 2 tài khoản</button>
+              <button type="button" role="menuitemradio" data-signup-limit="3" onclick="setSignupConcurrency(3)" class="btn btn-ghost" style="width:100%;padding:7px;text-align:left;">Tạo 3:3 — 3 tài khoản</button>
+              <div style="padding:6px;color:#cbd5e1;font-size:10px;line-height:1.4;">HMA đổi IP toàn máy, các cửa sổ có thể bị ảnh hưởng cùng lúc.</div>
+            </div>
           </div>
 
           <span style="color:#334155;">|</span>
 
           <div style="display:flex; align-items:center; gap:6px;">
             <label for="globalBrowserEngine" style="font-size:12px; color:#facc15; font-weight:600; margin:0;"
-              title="Chọn nhân trình duyệt">Trình duyệt:</label>
-            <select id="globalBrowserEngine" onchange="localStorage.setItem('globalBrowserEngine', this.value)"
-              title="Mỗi trình duyệt giữ phiên đăng nhập riêng. Khi dùng một chế độ lần đầu, hãy đăng nhập trong cửa sổ của chế độ đó."
+              title="Mặc định cho thẻ chưa có trình duyệt ghi nhớ">Trình duyệt:</label>
+            <select id="globalBrowserEngine" onchange="changeBrowserEngine()"
+              title="Mặc định cho thẻ chưa có trình duyệt ghi nhớ. Mỗi thẻ có thể chọn trình duyệt riêng."
               style="background:#1e293b; color:#fff; border:1px solid #334155; border-radius:4px; font-size:11px; padding:3px 6px; outline:none; cursor:pointer;">
               <option value="cloakbrowser">CloakBrowser</option>
               <option value="chrome">Chrome + Extension (v136)</option>
               <option value="aliasmode">AliasMode</option>
+              <option value="playwright">Playwright Chromium</option>
+              <option value="brave">Brave</option>
             </select>
           </div>
 
@@ -1011,6 +1045,13 @@
           <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="seedance60" onclick="setProfileTag('seedance60')">🟣 Seedance 2.5-60s</button>
           <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="other" onclick="setProfileTag('other')">⚪
             Khác</button>
+          <label style="margin-left:auto;display:flex;align-items:center;gap:6px;color:#cbd5e1;font-size:12px;">
+            <span id="profileSortLabel">Ngày tạo</span>
+            <select id="profileSortOrder" class="btn btn-sm btn-ghost">
+              <option value="newest">Mới nhất trước</option>
+              <option value="oldest">Cũ nhất trước</option>
+            </select>
+          </label>
         </div>
 
         <!-- HÀNG ĐỢI TẠO 1:1 STATUS BAR (Bám dính cùng toolbar) -->
@@ -1033,7 +1074,7 @@
       <div id="videoTabFileActions" class="toolbar-row-actions" style="margin-bottom:10px;"></div>
 
       <div id="videoFormsContainer"
-        style="display:grid;grid-template-columns:repeat(auto-fill, minmax(400px, 1fr));gap:16px;">
+        style="display:grid;grid-template-columns:repeat(auto-fill, minmax(min(400px, 100%), 1fr));gap:16px;">
         <!-- Dynamic forms will be appended here -->
       </div>
 
@@ -1956,6 +1997,66 @@
       return backendConfigSave;
     }
 
+    function standardBrowserSelected() {
+      return ["playwright", "brave"].includes(document.getElementById("globalBrowserEngine").value);
+    }
+
+    const browserNames = {cloakbrowser: "CloakBrowser", chrome: "Chrome + Extension (v136)", aliasmode: "AliasMode", playwright: "Playwright Chromium", brave: "Brave"};
+    let pendingProfileEngines = {};
+    try { pendingProfileEngines = JSON.parse(localStorage.getItem("pendingProfileEngines") || "{}"); } catch (_) {}
+    function profileEngine(id) {
+      const profile = (allProfiles || []).find(p => p.id === id);
+      return (browserNames[pendingProfileEngines[id]] && pendingProfileEngines[id]) || (browserNames[profile?.remembered_engine] && profile.remembered_engine) || document.getElementById("globalBrowserEngine")?.value || "chrome";
+    }
+    function browserOptions(selected) {
+      return Object.entries(browserNames).map(([id, name]) => `<option value="${id}" ${id === selected ? 'selected' : ''}>${name}</option>`).join('');
+    }
+    function setProfileEngine(id, engine) {
+      if (!id || !browserNames[engine]) return;
+      const profile = (allProfiles || []).find(p => p.id === id);
+      if (profile?.running && profile.browser_engine !== engine) {
+        alert("Hãy đóng trình duyệt đang mở của thẻ trước khi đổi trình duyệt.");
+        filterProfiles();
+        syncVideoBrowsers();
+        return;
+      }
+      if (profile?.remembered_engine === engine) delete pendingProfileEngines[id];
+      else pendingProfileEngines[id] = engine;
+      localStorage.setItem("pendingProfileEngines", JSON.stringify(pendingProfileEngines));
+      filterProfiles();
+      syncVideoBrowsers();
+    }
+    function syncVideoBrowsers() {
+      document.querySelectorAll("select[id^='videoBrowserEngine_']").forEach(select => {
+        const fId = select.id.slice('videoBrowserEngine_'.length);
+        const profileId = document.getElementById(`videoProfileId_${fId}`)?.value;
+        select.value = profileEngine(profileId);
+        select.disabled = !profileId;
+        const button = document.querySelector(`#vform_${fId} .video-open-browser`);
+        if (button) {
+          button.textContent = "🌐 Mở";
+          button.title = "Mở " + browserNames[select.value];
+        }
+      });
+    }
+
+    function updateBrowserInfo() {
+      const select = document.getElementById("globalBrowserEngine");
+      const name = select.selectedOptions[0].textContent;
+      const standard = standardBrowserSelected();
+      document.body.classList.toggle("standard-browser", standard);
+      document.getElementById("browserEngineInfo").textContent = standard
+        ? "Mặc định cho thẻ mới: " + name + " • Mỗi thẻ nhớ trình duyệt đã mở."
+        : "Mặc định cho thẻ mới: " + name + " • Mỗi thẻ nhớ trình duyệt đã mở.";
+      syncVideoBrowsers();
+    }
+
+    function changeBrowserEngine() {
+      localStorage.setItem("globalBrowserEngine", document.getElementById("globalBrowserEngine").value);
+      updateBrowserInfo();
+      filterProfiles();
+    }
+
     async function loadProfiles() {
       if (document.activeElement && document.activeElement.tagName === 'INPUT' && document.activeElement.closest('.card-header')) {
         return; // Đang edit tên thì không refresh lại danh sách để tránh mất focus
@@ -1963,12 +2064,15 @@
       try {
         const res = await fetch("/api/profiles");
         allProfiles = await res.json();
-        document.getElementById("browserEngineInfo").textContent =
-          document.getElementById("globalBrowserEngine")?.value === "aliasmode"
-            ? "AliasMode dùng phiên đăng nhập riêng. Đăng nhập trong AliasMode khi dùng lần đầu."
-            : allProfiles[0]?.browser_engine === "cloakbrowser"
-            ? "CloakBrowser v146 Free: nhieu profile dong thoi - fingerprint rieng"
-            : "Chrome thuong: nhieu profile dong thoi - khong gia lap fingerprint CloakBrowser";
+        let changed = false;
+        for (const profile of allProfiles) {
+          if (pendingProfileEngines[profile.id] && pendingProfileEngines[profile.id] === profile.remembered_engine) {
+            delete pendingProfileEngines[profile.id];
+            changed = true;
+          }
+        }
+        if (changed) localStorage.setItem("pendingProfileEngines", JSON.stringify(pendingProfileEngines));
+        updateBrowserInfo();
         filterProfiles();
         document.getElementById("totalProfiles").textContent = allProfiles.length;
         populateVideoProfiles();
@@ -1976,6 +2080,28 @@
     }
 
     let activeProfileTag = 'all';
+    let profileJumpTarget = '';
+    let profileJumpUntil = 0;
+    const profileSortOrder = document.getElementById('profileSortOrder');
+    profileSortOrder.value = localStorage.getItem('profileSortOrder') === 'oldest' ? 'oldest' : 'newest';
+    profileSortOrder.addEventListener('change', () => {
+      localStorage.setItem('profileSortOrder', profileSortOrder.value);
+      filterProfiles();
+      populateVideoProfiles();
+    });
+
+    function profileCreatedTime(p) {
+      return Date.parse(p.created_at || '');
+    }
+    function compareProfileTimes(a, b, getTime = profileCreatedTime) {
+      const left = getTime(a);
+      const right = getTime(b);
+      // Thẻ thiếu ngày hợp lệ luôn nằm cuối danh sách.
+      if (!Number.isFinite(left)) return Number.isFinite(right) ? 1 : 0;
+      if (!Number.isFinite(right)) return -1;
+      return profileSortOrder.value === 'oldest' ? left - right : right - left;
+    }
+
     function profileNote(p) {
       return (p.notes || '').toLowerCase().replace(/\s+/g, ' ').trim();
     }
@@ -2009,8 +2135,7 @@
         return timestamp;
       }
 
-      const createdAt = Date.parse(p?.created_at || '');
-      return Number.isFinite(createdAt) ? createdAt : 0;
+      return profileCreatedTime(p);
     }
     function updateProfileTagCounts() {
       const profiles = allProfiles || [];
@@ -2022,6 +2147,7 @@
     }
     function setProfileTag(tag) {
       activeProfileTag = tag;
+      document.getElementById('profileSortLabel').textContent = tag === 'genning' ? 'Bắt đầu tạo video' : 'Ngày tạo';
       document.querySelectorAll('.profile-tag-btn').forEach(btn => {
         const active = btn.dataset.tag === tag;
         btn.classList.toggle('btn-primary', active);
@@ -2036,9 +2162,8 @@
         const haystack = (p.name + p.id + (p.proxy ? JSON.stringify(p.proxy) : "") + p.os + (p.notes || '')).toLowerCase();
         return (!q || haystack.includes(q)) && profileMatchesTag(p, activeProfileTag);
       });
-      if (activeProfileTag === 'genning') {
-        filtered.sort((a, b) => getVideoGenerationStartTime(b) - getVideoGenerationStartTime(a));
-      }
+      const getTime = activeProfileTag === 'genning' ? getVideoGenerationStartTime : profileCreatedTime;
+      filtered.sort((a, b) => compareProfileTimes(a, b, getTime));
       renderProfiles(filtered);
     }
 
@@ -2070,12 +2195,19 @@
     function renderProfiles(profiles) {
       const grid = document.getElementById("profilesGrid");
       const empty = document.getElementById("emptyState");
+      const focusedJumpId = grid.contains(document.activeElement) &&
+        document.activeElement.matches('.card.profile-jump-highlight')
+        ? document.activeElement.dataset.profileId : '';
       if (profiles.length == 0) { grid.innerHTML = ""; empty.style.display = "block"; return; }
       empty.style.display = "none";
       grid.innerHTML = profiles.map(p => {
+        const selectedEngine = profileEngine(p.id);
+        const pendingEngine = !!pendingProfileEngines[p.id] && pendingProfileEngines[p.id] !== p.remembered_engine;
+        const standard = ["playwright", "brave"].includes(selectedEngine);
+        const openLabel = browserNames[selectedEngine];
         const running = p.running;
         const hasProxy = !!p.proxy;
-        const proxyText = hasProxy ? `${p.proxy.host}:${p.proxy.port}` : "Khong proxy - IP that";
+        const proxyText = hasProxy ? `${p.proxy.host}:${p.proxy.port}` : standard ? "Mạng hệ thống" : "Khong proxy - IP that";
         const proxyBadge = hasProxy ? `🟢 ${p.proxy.host} 🇻🇳` : "IP that";
 
         // Phân loại tài khoản:
@@ -2091,7 +2223,7 @@
         const bundleStyle = isBundle ? "border: 2px solid #eab308 !important; box-shadow: 0 0 14px rgba(234, 179, 8, 0.28) !important;" : "";
 
         return `
-    <div class="card ${running ? 'running' : ''} ${isBundle ? 'bundle-profile' : ''}" style="position: relative; overflow: hidden; ${bundleStyle}">
+    <div class="card ${running ? 'running' : ''} ${isBundle ? 'bundle-profile' : ''} ${p.id === profileJumpTarget && Date.now() < profileJumpUntil ? 'profile-jump-highlight' : ''}" data-profile-id="${esc(p.id)}" tabindex="-1" style="position: relative; overflow: hidden; ${bundleStyle}">
       ${renderProfileBadge(p)}
       ${isBundle ? `<div style="position:absolute;bottom:0;right:0;background:#eab308;color:#000;font-size:9px;font-weight:900;padding:2px 8px;border-top-left-radius:6px;z-index:5;letter-spacing:0.5px;">📦 BUNDLE</div>` : ''}
       <div class="card-header" ondblclick="editProfileName('${p.id}', '${esc(p.name)}', this.querySelector('.card-title'))" title="Ấn đúp vào vùng này để đổi tên" style="cursor: pointer;">
@@ -2104,7 +2236,7 @@
       </div>
       <div class="card-meta">
       </div>
-      <button type="button" class="card-proxy ${hasProxy ? 'has-proxy' : ''}" title="Sửa proxy" data-profile-id="${esc(p.id)}" onclick="openProfileProxy(this.dataset.profileId)">🌐 ${hasProxy ? `<b>${esc(proxyText)}</b> - Moi Chrome 1 IP rieng` : esc(proxyText)}</button>
+      <button type="button" class="card-proxy ${hasProxy ? 'has-proxy' : ''}" title="Sửa proxy" data-profile-id="${esc(p.id)}" onclick="openProfileProxy(this.dataset.profileId)">🌐 ${hasProxy && !standard ? `<b>${esc(proxyText)}</b> - Moi Chrome 1 IP rieng` : esc(proxyText)}</button>
       <div class="card-infos">
         <span>🍪 ${p.cookies_count || 0} cookies</span>
         <span>📑 ${p.tabs_count || 0} tabs</span>
@@ -2113,14 +2245,21 @@
         ${p.notes && !renderProfileBadge(p) ? `<span>📝 ${esc(p.notes)}</span>` : ''}
       </div>
       ${p.ms_email ? `
-      <div style="padding:4px 8px; font-size:12px; color:${isFvia ? '#86efac' : '#fde047'}; background:#0f172a; border-radius:4px; margin-bottom:8px; cursor:pointer; display:inline-flex; align-items:center; gap:6px; border:1px solid ${isFvia ? '#166534' : '#854d0e'};" onclick="navigator.clipboard.writeText('${p.ms_account || p.ms_email}'); const old=this.innerHTML; this.innerHTML='✅ Đã copy!'; setTimeout(()=>this.innerHTML=old, 1500);" title="Click để copy tài khoản">
+      <div style="padding:4px 8px; font-size:12px; color:${isFvia ? '#86efac' : '#fde047'}; background:#0f172a; border-radius:4px; margin-bottom:8px; cursor:pointer; display:inline-flex; align-items:center; gap:6px; border:1px solid ${isFvia ? '#166534' : '#854d0e'};" data-profile-id="${esc(p.id)}" data-field="all" onclick="copyProfileAccountField(this)" title="Click để copy tài khoản">
         ${accountDot}
         <span>📧 ${esc(p.ms_email)} ${isFvia ? '<b style="color:#4ade80;font-size:10px;margin-left:4px;">[@fviainboxes]</b>' : '<b style="color:#facc15;font-size:10px;margin-left:4px;">[Loại 1]</b>'}</span>
       </div>` : ''}
+      <div style="display:flex;flex-wrap:wrap;gap:5px;margin:0 0 8px;">
+        <button class="btn btn-sm btn-ghost" type="button" data-profile-id="${esc(p.id)}" data-field="account" onclick="copyProfileAccountField(this)" title="Sao chép email tài khoản">📋 Copy mail</button>
+        <button class="btn btn-sm btn-ghost" type="button" data-profile-id="${esc(p.id)}" data-field="password" onclick="copyProfileAccountField(this)" title="Sao chép mật khẩu tài khoản">🔑 Copy MK</button>
+        <button class="btn btn-sm btn-ghost" type="button" data-profile-id="${esc(p.id)}" data-field="recovery" onclick="copyProfileAccountField(this)" title="Sao chép email khôi phục">📧 Copy mail KP</button>
+        <button class="btn btn-sm btn-ghost" type="button" data-profile-id="${esc(p.id)}" data-field="all" onclick="copyProfileAccountField(this)" title="Sao chép toàn bộ thông tin tài khoản">📋 Copy all</button>
+      </div>
       <div class="card-actions">
+        <label style="display:inline-flex;align-items:center;gap:4px;color:#cbd5e1;font-size:11px;" title="Trình duyệt đã dùng gần nhất. Lựa chọn mới được ghi nhớ khi mở thành công.">🌐 <select class="profile-browser-engine" data-profile-id="${esc(p.id)}" onchange="setProfileEngine(this.dataset.profileId, this.value)" style="max-width:155px;background:#1e293b;color:#fff;border:1px solid #475569;border-radius:4px;font-size:11px;padding:4px;">${browserOptions(selectedEngine)}</select>${pendingEngine ? '<span style="color:#fbbf24">Chờ mở</span>' : ''}</label>
         ${running ?
             `<button class="btn btn-sm btn-warning" onclick="closeProfile('${p.id}')">⏹ Dong</button>` :
-            `<button class="btn btn-sm btn-success" onclick="launchProfile('${p.id}', true)">▶️ Mo Chrome</button>`
+            `<button class="btn btn-sm btn-success" onclick="launchProfile('${p.id}', true)">▶️ Mở ${openLabel}</button>`
           }
         <button class="btn btn-sm btn-purple" onclick="randomFingerprint('${p.id}')" title="Doi thanh may moi hoan toan nhu BitBrowser Random Fingerprint">🎲 Random FP</button>
         <button id="btnAutoSignup_${esc(p.id)}" ${hasProxy ? 'data-profile-proxy' : ''} class="btn btn-sm btn-success" onclick="handleAutoSignupClick(this.id.slice('btnAutoSignup_'.length), this)" title="Tự động mở Chrome và tạo tài khoản + đăng nhập">🤖 Tạo acc + login</button>
@@ -2138,6 +2277,10 @@
       </div>
     </div>`;
       }).join("");
+      if (focusedJumpId) {
+        const focusedCard = Array.from(grid.children).find(card => card.dataset.profileId === focusedJumpId);
+        focusedCard?.focus({ preventScroll: true });
+      }
       updateSignup1v1UI();
     }
 
@@ -2350,15 +2493,16 @@
     }
 
     async function launchProfile(id, manualOpen = true) {
-      const autoLogin = !manualOpen || (document.getElementById("globalAutoLogin")?.checked ?? true);
       if (!await backendConfigSave) return;
+      const standard = standardBrowserSelected();
+      const autoLogin = !manualOpen || (document.getElementById("globalAutoLogin")?.checked ?? true);
       const autoFp = document.getElementById("globalAutoFp") ? document.getElementById("globalAutoFp").checked : false;
       const autoSignup = document.getElementById("globalAutoSignup") ? document.getElementById("globalAutoSignup").checked : false;
       const enableExt = document.getElementById("globalEnableExt") ? document.getElementById("globalEnableExt").checked : false;
       const enableExtBtn2 = false; // removed from UI
       const startupUrls = localStorage.getItem("globalStartupUrls") || "";
       const startupMode = localStorage.getItem("globalStartupMode") || "once";
-      const engine = document.getElementById("globalBrowserEngine") ? document.getElementById("globalBrowserEngine").value : "cloakbrowser";
+      const engine = profileEngine(id);
       const generateIp = document.getElementById("globalGenerateIp") ? document.getElementById("globalGenerateIp").checked : false;
       const generateHma = document.getElementById("globalGenerateHma") ? document.getElementById("globalGenerateHma").checked : false;
 
@@ -2387,7 +2531,7 @@
       const data = await res.json();
       if (!res.ok) { alert("Loi mo: " + (data.detail || JSON.stringify(data))); return; }
       if (!autoLogin && data.message === "Already running") {
-        showToast("Profile đang mở. Bạn có thể đăng nhập trong cửa sổ Chrome của profile này.");
+        showToast("Profile đang mở. Bạn có thể đăng nhập trong cửa sổ của profile này.");
       }
       setTimeout(loadProfiles, 1000);
     }
@@ -2401,7 +2545,7 @@
       }
 
       try {
-        const engine = document.getElementById("globalBrowserEngine")?.value || "chrome";
+        const engine = profileEngine(id);
         const keepChrome = document.getElementById("globalKeepChrome")?.checked || false;
         const isHeadless = document.getElementById("globalHeadless")?.checked || false;
         const res = await fetch(`/api/profiles/${id}/launch`, {
@@ -2465,7 +2609,7 @@
       showToast(`⏳ Đang mở Browserling cho Profile #${profileId}...`);
 
       try {
-        const engine = document.getElementById("globalBrowserEngine")?.value || "cloakbrowser";
+        const engine = profileEngine(profileId);
         const generateIp = document.getElementById("globalGenerateIp")?.checked || false;
         const generateHma = document.getElementById("globalGenerateHma")?.checked || false;
         const isHeadless = document.getElementById("globalHeadless")?.checked || false;
@@ -3383,7 +3527,7 @@
         const enableExt = document.getElementById("globalEnableExt") ? document.getElementById("globalEnableExt").checked : false;
         const startupUrls = localStorage.getItem("globalStartupUrls") || "";
         const startupMode = localStorage.getItem("globalStartupMode") || "once";
-        const engine = document.getElementById("globalBrowserEngine") ? document.getElementById("globalBrowserEngine").value : "chrome";
+        const engine = profileEngine(id);
         const generateIp = document.getElementById("globalGenerateIp") ? document.getElementById("globalGenerateIp").checked : false;
         const generateHma = document.getElementById("globalGenerateHma") ? document.getElementById("globalGenerateHma").checked : false;
         // Tạo acc + login luôn đóng Chrome sau khi kiểm tra xong Free Gen.
@@ -3425,7 +3569,7 @@
           if (!res.ok) {
             alert("Lỗi mở Chrome: " + (data.detail || JSON.stringify(data)));
             loadingMsg.remove();
-            return;
+            return false;
           }
           setTimeout(loadProfiles, 1000);
 
@@ -3448,23 +3592,23 @@
           msg.style.boxShadow = "0 4px 6px rgba(0,0,0,0.1)";
           document.body.appendChild(msg);
           setTimeout(() => msg.remove(), 3000);
-          return;
+          return true;
         } catch (e) {
           alert("Lỗi: " + e.message);
           loadingMsg.remove();
-          return;
+          return false;
         }
       }
 
       // Nếu đã chạy rồi thì gọi api luôn
       // Tạo acc + login luôn đóng Chrome sau khi kiểm tra xong Free Gen.
       const keepChrome = false;
-      await callAutoSignupApi(id, keepChrome);
+      return await callAutoSignupApi(id, keepChrome);
     }
 
     async function callAutoSignupApi(id, keepOpen = false) {
       try {
-        const engine = document.getElementById("globalBrowserEngine") ? document.getElementById("globalBrowserEngine").value : "chrome";
+        const engine = profileEngine(id);
         const generateIp = document.getElementById("globalGenerateIp") ? document.getElementById("globalGenerateIp").checked : false;
         const generateHma = document.getElementById("globalGenerateHma") ? document.getElementById("globalGenerateHma").checked : false;
         const params = new URLSearchParams({ keep_open: String(keepOpen), generate_ip: String(generateIp), generate_hma: String(generateHma), hma_region: getHmaRegion(), engine });
@@ -3485,31 +3629,57 @@
         msg.style.boxShadow = "0 4px 6px rgba(0,0,0,0.1)";
         document.body.appendChild(msg);
         setTimeout(() => msg.remove(), 3000);
+        return true;
       } catch (e) {
         alert("❌ Lỗi: " + e.message);
+        return false;
       }
     }
 
-    // ===== HÀNG ĐỢI TẠO 1:1 (SEQUENTIAL SIGNUP QUEUE) =====
-    window._signup1v1ActiveId = null;
+    // ===== HÀNG ĐỢI TẠO ACC: 1, 2 HOẶC 3 PROFILE ĐỒNG THỜI =====
+    window._signup1v1Active = new Map();
     window._signup1v1Queue = [];
-    window._signup1v1PollTimer = null;
-    window._signup1v1Started = false;
-    window._signup1v1Processing = false;
+    const storedSignupLimit = Number(localStorage.getItem('signupConcurrency'));
+    window._signup1v1Limit = [1, 2, 3].includes(storedSignupLimit) ? storedSignupLimit : 1;
 
     function isSignup1v1Enabled() {
-      const el = document.getElementById("globalSequentialSignup");
-      return el ? el.checked : false;
+      return !!document.getElementById('globalSequentialSignup')?.checked;
     }
 
-    function handleAutoSignupClick(id, btn) {
-      if (btn.dataset.loginMode === "manual") return launchProfile(id, true);
-      if (!isSignup1v1Enabled()) {
-        autoSignup(id);
-        return;
-      }
+    function closeSignupConcurrencyMenu() {
+      document.getElementById('signupConcurrencyMenu').hidden = true;
+      document.getElementById('signupConcurrencyMenuButton').setAttribute('aria-expanded', 'false');
+    }
 
-      // Trường hợp 1: Profile đang ở trong hàng đợi chờ -> Click lại để HỦY CHỜ
+    function openSignupConcurrencyMenu(event) {
+      event.preventDefault();
+      event.stopPropagation();
+      const menu = document.getElementById('signupConcurrencyMenu');
+      menu.hidden = !menu.hidden;
+      document.getElementById('signupConcurrencyMenuButton').setAttribute('aria-expanded', String(!menu.hidden));
+      if (!menu.hidden) menu.querySelector(`[data-signup-limit="${window._signup1v1Limit}"]`)?.focus();
+    }
+
+    function setSignupConcurrency(limit) {
+      if (![1, 2, 3].includes(limit)) return;
+      window._signup1v1Limit = limit;
+      localStorage.setItem('signupConcurrency', String(limit));
+      const checkbox = document.getElementById('globalSequentialSignup');
+      checkbox.checked = true;
+      localStorage.setItem('globalSequentialSignup', 'true');
+      closeSignupConcurrencyMenu();
+      updateSignup1v1UI();
+      drainSignup1v1Queue();
+    }
+
+    document.addEventListener('click', event => {
+      if (!event.target.closest('#signupConcurrencyControl')) closeSignupConcurrencyMenu();
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape') closeSignupConcurrencyMenu();
+    });
+
+    function handleAutoSignupClick(id, btn) {
       const queueIdx = window._signup1v1Queue.indexOf(id);
       if (queueIdx !== -1) {
         window._signup1v1Queue.splice(queueIdx, 1);
@@ -3517,132 +3687,102 @@
         showToast(`🛑 Đã hủy lệnh chờ Tạo acc cho Profile #${id}!`);
         return;
       }
-
-      // Trường hợp 2: Profile đang là profile active đang chạy
-      if (window._signup1v1ActiveId === id) {
+      if (window._signup1v1Active.has(id)) {
         showToast(`⏳ Profile #${id} đang chạy Tạo acc! Vui lòng đợi hoàn tất.`);
         return;
       }
+      if (btn.dataset.loginMode === 'manual') return launchProfile(id, true);
+      if (!isSignup1v1Enabled()) return autoSignup(id);
 
-      // Trường hợp 3: Chưa có profile nào chạy và không trong quá trình chuyển giao -> Bắt đầu ngay
-      if (!window._signup1v1ActiveId && !window._signup1v1Processing) {
+      window._signup1v1Queue.push(id);
+      drainSignup1v1Queue();
+      const waitPos = window._signup1v1Queue.indexOf(id);
+      if (waitPos !== -1) showToast(`⚡ Đã xếp Profile #${id} vào hàng đợi (Vị trí #${waitPos + 1}). Ấn lại để hủy!`);
+      updateSignup1v1UI();
+    }
+
+    function drainSignup1v1Queue() {
+      while (window._signup1v1Queue.length && window._signup1v1Active.size < window._signup1v1Limit) {
+        const id = window._signup1v1Queue.shift();
         startSignup1v1ForProfile(id);
-        return;
-      }
-
-      // Trường hợp 4: Đã có profile đang chạy -> Xếp vào hàng đợi chờ (Màu gradient nổi bật)
-      if (!window._signup1v1Queue.includes(id)) {
-        window._signup1v1Queue.push(id);
       }
       updateSignup1v1UI();
-      const waitPos = window._signup1v1Queue.indexOf(id) + 1;
-      showToast(`⚡ Đã xếp Profile #${id} vào hàng đợi Tạo 1:1 (Vị trí #${waitPos}). Ấn lại để hủy!`);
     }
 
     async function startSignup1v1ForProfile(id) {
-      if (window._signup1v1Processing) return;
-      window._signup1v1Processing = true;
-      window._signup1v1ActiveId = id;
-      window._signup1v1Started = false;
+      if (window._signup1v1Active.has(id)) return;
+      const task = { started: false, checks: 0, consecutiveDone: 0, timer: null };
+      window._signup1v1Active.set(id, task);
       updateSignup1v1UI();
-
       try {
-        await autoSignup(id);
-      } catch (e) {
-        console.error("Lỗi khi gọi autoSignup:", e);
-      } finally {
-        window._signup1v1Processing = false;
-      }
-
-      startSignup1v1Watcher(id);
-    }
-
-    function startSignup1v1Watcher(id) {
-      if (window._signup1v1PollTimer) {
-        clearInterval(window._signup1v1PollTimer);
-        window._signup1v1PollTimer = null;
-      }
-
-      let checkCount = 0;
-      let consecutiveDone = 0;
-
-      window._signup1v1PollTimer = setInterval(async () => {
-        checkCount++;
-        if (window._signup1v1ActiveId !== id) {
-          clearInterval(window._signup1v1PollTimer);
-          window._signup1v1PollTimer = null;
+        const started = await autoSignup(id);
+        if (started === false) {
+          onSignup1v1ProfileFinished(id, task);
           return;
         }
-
-        try {
-          const res = await fetch(`/api/profiles/${id}/signup-status`);
-          if (!res.ok) return;
-          const data = await res.json();
-
-          // 1. Nhận diện Chrome hoặc task signup đã thực sự khởi động
-          if (data.running || data.signing_up) {
-            window._signup1v1Started = true;
-          }
-
-          // 2. Chỉ coi là kết thúc khi:
-          // - Profile ĐÃ TỪNG BẮT ĐẦU (window._signup1v1Started === true)
-          // - VÀ hiện tại CẢ HAI data.running = false và data.signing_up = false
-          if (window._signup1v1Started) {
-            if (!data.running && !data.signing_up) {
-              consecutiveDone++;
-              if (consecutiveDone >= 2) {
-                clearInterval(window._signup1v1PollTimer);
-                window._signup1v1PollTimer = null;
-                onSignup1v1ProfileFinished(id);
-              }
-            } else {
-              consecutiveDone = 0;
-            }
-          } else {
-            // Trường hợp Chrome lỗi không mở được sau 20 lần check (40 giây)
-            if (checkCount >= 20) {
-              clearInterval(window._signup1v1PollTimer);
-              window._signup1v1PollTimer = null;
-              console.warn(`[Tạo 1:1] Profile #${id} timeout không khởi động được, chuyển sang thẻ tiếp theo.`);
-              onSignup1v1ProfileFinished(id);
-            }
-          }
-        } catch (e) {
-          console.warn("Watcher poll error:", e);
-        }
-      }, 2000);
+      } catch (error) {
+        console.error('Lỗi khi gọi autoSignup:', error);
+        onSignup1v1ProfileFinished(id, task);
+        return;
+      }
+      startSignup1v1Watcher(id, task);
     }
 
-    async function onSignup1v1ProfileFinished(id) {
-      if (window._signup1v1Processing) return;
-      window._signup1v1Processing = true;
+    function startSignup1v1Watcher(id, task) {
+      const poll = async () => {
+        if (window._signup1v1Active.get(id) !== task) return;
+        try {
+          const res = await fetch(`/api/profiles/${encodeURIComponent(id)}/signup-status`);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          if (window._signup1v1Active.get(id) !== task) return;
+          task.checks++;
+          if (data.running || data.signing_up) {
+            task.started = true;
+            task.consecutiveDone = 0;
+          } else if (task.started) {
+            task.consecutiveDone++;
+            if (task.consecutiveDone >= 2) {
+              onSignup1v1ProfileFinished(id, task);
+              return;
+            }
+          } else if (task.checks >= 20) {
+            console.warn(`[Tạo acc] Profile #${id} không khởi động được, chuyển sang thẻ tiếp theo.`);
+            onSignup1v1ProfileFinished(id, task);
+            return;
+          }
+        } catch (error) {
+          task.consecutiveDone = 0;
+          console.warn('Watcher poll error:', error);
+        }
+        if (window._signup1v1Active.get(id) === task) task.timer = setTimeout(poll, 2000);
+      };
+      task.timer = setTimeout(poll, 2000);
+    }
 
-      console.log(`[Tạo 1:1] Profile ${id} đã hoàn tất hoặc đóng Chrome!`);
-      window._signup1v1ActiveId = null;
-      window._signup1v1Started = false;
-      updateSignup1v1UI();
+    function onSignup1v1ProfileFinished(id, task) {
+      if (window._signup1v1Active.get(id) !== task) return;
+      clearTimeout(task.timer);
+      window._signup1v1Active.delete(id);
+      console.log(`[Tạo acc] Profile #${id} đã kết thúc hoặc đóng Chrome.`);
       if (typeof loadProfiles === 'function') loadProfiles();
-
-      if (window._signup1v1Queue.length > 0) {
-        const nextId = window._signup1v1Queue.shift();
-        updateSignup1v1UI();
-        showToast(`🔔 Thẻ #${id} đã xong! Chuẩn bị tự động mở thẻ tiếp theo (#${nextId})...`);
-        setTimeout(() => {
-          window._signup1v1Processing = false;
-          startSignup1v1ForProfile(nextId);
-        }, 2000);
-      } else {
-        window._signup1v1Processing = false;
-        showToast(`🎉 Đã hoàn tất tất cả thẻ trong hàng đợi Tạo 1:1!`);
+      drainSignup1v1Queue();
+      if (!window._signup1v1Active.size && !window._signup1v1Queue.length) {
+        showToast('🎉 Đã hoàn tất tất cả thẻ trong hàng đợi Tạo acc!');
       }
     }
 
     function updateSignup1v1UI() {
+      const limit = window._signup1v1Limit;
+      document.getElementById('signupConcurrencyLabel').textContent = `⚡ Tạo ${limit}:${limit}`;
+      document.querySelectorAll('#signupConcurrencyMenu [data-signup-limit]').forEach(option => {
+        option.setAttribute('aria-checked', String(Number(option.dataset.signupLimit) === limit));
+      });
       const autoLoginOff = document.getElementById("globalAutoLogin")?.checked === false;
       document.querySelectorAll("[id^='btnAutoSignup_']").forEach(btn => {
         const pId = btn.id.replace("btnAutoSignup_", "");
         delete btn.dataset.loginMode;
-        if (window._signup1v1ActiveId === pId) {
+        if (window._signup1v1Active.has(pId)) {
           btn.className = "btn btn-sm";
           btn.style.background = "linear-gradient(135deg, #f59e0b 0%, #d97706 100%)";
           btn.style.color = "#ffffff";
@@ -3662,7 +3802,7 @@
           btn.style.boxShadow = "0 0 14px rgba(244, 63, 94, 0.75)";
           btn.style.animation = "pulse 2s infinite";
           btn.innerHTML = `⏳ Chờ lượt (#${idx})`;
-          btn.title = `Đang ở hàng đợi thứ ${idx} (Chế độ 1:1). Click vào đây để HỦY lệnh chờ!`;
+          btn.title = `Đang ở hàng đợi thứ ${idx} (Chế độ ${limit}:${limit}). Click vào đây để HỦY lệnh chờ!`;
         } else {
           btn.className = "btn btn-sm btn-success";
           btn.style.background = "";
@@ -3680,12 +3820,13 @@
 
       const queueBar = document.getElementById("signup1v1QueueStatus");
       if (queueBar) {
-        if (window._signup1v1ActiveId || window._signup1v1Queue.length > 0) {
+        if (window._signup1v1Active.size || window._signup1v1Queue.length > 0) {
           queueBar.style.display = "flex";
+          const activeIds = [...window._signup1v1Active.keys()].map(id => `#${esc(id)}`).join(', ') || 'Không có';
           queueBar.innerHTML = `
         <div style="display:flex;align-items:center;gap:8px;">
           <span style="font-size:16px;">⚡</span>
-          <span><b>Chế độ Tạo 1:1:</b> Đang tạo: <code style="color:#fde047;background:#1e1b4b;padding:2px 6px;border-radius:4px;font-weight:bold;">#${window._signup1v1ActiveId || 'None'}</code> | Chờ đợi: <b style="color:#fda4af;font-size:14px;background:#4c0519;padding:2px 8px;border-radius:4px;border:1px solid #e11d48;">${window._signup1v1Queue.length} profile</b></span>
+          <span><b>Chế độ Tạo ${limit}:${limit}:</b> Đang tạo (${window._signup1v1Active.size}): <code style="color:#fde047;background:#1e1b4b;padding:2px 6px;border-radius:4px;font-weight:bold;">${activeIds}</code> | Chờ đợi: <b style="color:#fda4af;font-size:14px;background:#4c0519;padding:2px 8px;border-radius:4px;border:1px solid #e11d48;">${window._signup1v1Queue.length} profile</b></span>
         </div>
         <button class="btn btn-sm btn-danger" style="padding:4px 12px;font-size:11px;font-weight:bold;cursor:pointer;background:#be123c;border:1px solid #fb7185;" onclick="cancelAllSignup1v1Queue()">🛑 Hủy Toàn Bộ Hàng Đợi</button>
       `;
@@ -3698,7 +3839,7 @@
     function cancelAllSignup1v1Queue() {
       window._signup1v1Queue = [];
       updateSignup1v1UI();
-      showToast("🛑 Đã xóa toàn bộ hàng đợi Tạo 1:1!");
+      showToast("🛑 Đã xóa toàn bộ hàng đợi Tạo acc!");
     }
 
     // ================= BATCH CHECK FREE GEN =================
@@ -3795,7 +3936,6 @@
       btn.disabled = true;
       btn.textContent = "⏳ Đang chạy...";
 
-      const engine = document.getElementById("globalBrowserEngine")?.value || "chrome";
       const autoFp = document.getElementById("globalAutoFp") ? document.getElementById("globalAutoFp").checked : false;
       const enableExt = document.getElementById("globalEnableExt") ? document.getElementById("globalEnableExt").checked : false;
       const isHeadless = document.getElementById("batchCheckHeadless")?.checked || document.getElementById("globalHeadless")?.checked || false;
@@ -3828,7 +3968,7 @@
                 keep_open_after_check: keepChrome,
                 generate_ip: false,
                 generate_hma: false,
-                engine: engine
+                engine: profileEngine(id)
               })
             });
             const data = await res.json();
@@ -3854,6 +3994,45 @@
     function accountCopyValues(raw) {
       const [account = '', password = '', , , recovery = ''] = raw.split('|');
       return { all: raw, account: account.trim(), password, recovery: recovery.includes('@') ? recovery.trim() : '' };
+    }
+
+    async function copyProfileAccountField(button) {
+      const profile = allProfiles.find(item => item.id === button.dataset.profileId);
+      if (!profile) {
+        showToast('❌ Không tìm thấy profile.');
+        return;
+      }
+      const values = accountCopyValues(profile.ms_account || '');
+      values.account ||= profile.ms_email || '';
+      values.all ||= profile.ms_email || '';
+      values.recovery ||= profile.recovery_email || '';
+      const labels = { all: 'tài khoản', account: 'mail', password: 'mật khẩu', recovery: 'mail khôi phục' };
+      const value = values[button.dataset.field];
+      if (!value) {
+        showToast(`⚠️ Profile chưa có ${labels[button.dataset.field] || 'thông tin này'}. Hãy bấm Dán mail để thêm.`);
+        return;
+      }
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(value);
+        } else {
+          const field = document.createElement('textarea');
+          field.value = value;
+          field.readOnly = true;
+          field.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+          document.body.appendChild(field);
+          try {
+            field.select();
+            if (!document.execCommand('copy')) throw new Error('Không thể sao chép');
+          } finally {
+            field.remove();
+            button.focus();
+          }
+        }
+        showToast(`✅ Đã copy ${labels[button.dataset.field]}.`);
+      } catch {
+        showToast('❌ Trình duyệt chưa cho phép sao chép.');
+      }
     }
 
     async function copyAccountField(button) {
@@ -3982,6 +4161,45 @@
       }
     }
 
+    function goToVideoProfile(fId) {
+      const profileId = document.getElementById(`videoProfileId_${fId}`)?.value;
+      if (!profileId) {
+        alert('Chọn Profile trước!');
+        return;
+      }
+      if (!(allProfiles || []).some(profile => profile.id === profileId)) {
+        alert('Không tìm thấy Profile này. Hãy tải lại danh sách Profile.');
+        return;
+      }
+      switchTab('profiles');
+      const findCard = () => Array.from(document.querySelectorAll('#profilesGrid > .card'))
+        .find(card => card.dataset.profileId === profileId);
+      let card = findCard();
+      if (!card) {
+        document.getElementById('searchInput').value = '';
+        setProfileTag('all');
+        card = findCard();
+      }
+      if (!card) {
+        alert('Không tìm thấy thẻ Profile trong danh sách.');
+        return;
+      }
+      profileJumpTarget = profileId;
+      profileJumpUntil = Date.now() + 6000;
+      document.querySelectorAll('#profilesGrid > .profile-jump-highlight')
+        .forEach(element => element.classList.remove('profile-jump-highlight'));
+      card.classList.add('profile-jump-highlight');
+      card.focus({ preventScroll: true });
+      card.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      setTimeout(() => {
+        if (profileJumpTarget === profileId && Date.now() >= profileJumpUntil) {
+          profileJumpTarget = '';
+          document.querySelectorAll('#profilesGrid > .profile-jump-highlight')
+            .forEach(element => element.classList.remove('profile-jump-highlight'));
+        }
+      }, 6100);
+    }
+
     async function resetToSingleEmptyCard() {
       videoFormsGeneration++;
       pendingVideoForms.clear();
@@ -4070,14 +4288,17 @@
           <div class="form-group" style="margin:0;">
             <div style="display:flex; flex-wrap:wrap; gap:4px; justify-content:space-between; align-items:center; font-size:11px; font-weight:600; color:#9ca3af; margin-bottom:6px; text-transform:uppercase; letter-spacing:0.05em;">
               <span ondblclick="quickRenameProfile(${fId})" style="cursor:pointer; user-select:none; color:#46c8ff; text-decoration: underline;" title="Click đúp để đổi tên Profile đang chọn">👤 Profile Chrome ✏️</span>
-              <button type="button" class="btn btn-ghost" style="padding:4px 9px;min-height:28px;color:#d8b4fe;font-size:12px;line-height:1.3;border-color:#a855f7;border-radius:5px;white-space:nowrap;" onclick="viewVideoAccount(${fId})" title="Xem thông tin tài khoản của Profile đang chọn">Xem acc</button>
+              <span style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
+                <button type="button" class="btn btn-ghost video-go-profile" style="padding:4px 7px;min-height:28px;color:#7dd3fc;font-size:11px;line-height:1.3;border-color:#0284c7;border-radius:5px;white-space:nowrap;" onclick="goToVideoProfile(${fId})" title="Chuyển sang tab Profiles và tìm thẻ đang chọn">↗ Profile</button>
+                <button type="button" class="btn btn-ghost" style="padding:4px 9px;min-height:28px;color:#d8b4fe;font-size:12px;line-height:1.3;border-color:#a855f7;border-radius:5px;white-space:nowrap;" onclick="viewVideoAccount(${fId})" title="Xem thông tin tài khoản của Profile đang chọn">Xem acc</button>
+              </span>
               <span style="display:flex;gap:4px;align-items:center;">
                 <button id="videoProfileTag_${fId}" class="btn btn-ghost" style="padding:0 5px;color:#fbbf24;font-size:10px;height:auto;line-height:1.5;border:1px solid #b45309;border-radius:4px;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" onclick="editVideoProfileTag(${fId}, event)" title="Chỉnh tag cho Profile đang chọn">🏷️ Gắn tag</button>
                 <button class="btn btn-ghost" style="padding:0 5px; color:#22d3ee; font-size:11px; height:auto; line-height:1.5; border:1px solid #22d3ee; border-radius:4px;" onclick="cloneVideoCard(${fId})" title="Clone toàn bộ thẻ sang tài khoản khác">⧉ Clone</button>
                 <button class="btn btn-ghost" style="padding:0 4px; color:#ef4444; font-size:12px; height:auto; line-height:1; border: 1px solid #ef4444; border-radius:4px;" onclick="quickDeleteProfile(${fId})" title="Xóa Profile đang chọn">🗑️</button>
               </span>
             </div>
-            <div style="display:flex; gap:6px; align-items:center;">
+            <div class="video-profile-controls">
               <div class="profile-picker">
               <select id="videoProfileId_${fId}" hidden onchange="handleVideoProfileChange(${fId}, this)">
                 <option value="">-- Chọn profile --</option>
@@ -4093,11 +4314,12 @@
                 <div class="profile-picker-empty" role="status" hidden>Không tìm thấy tài khoản.</div>
               </div>
               </div>
+              <label class="video-browser-picker" title="Chọn trình duyệt cho profile này. Lựa chọn áp dụng khi mở trình duyệt hoặc tạo video tiếp theo.">🌐 <select id="videoBrowserEngine_${fId}" aria-label="Trình duyệt của profile" onchange="setProfileEngine(document.getElementById('videoProfileId_${fId}').value, this.value)">${browserOptions(profileEngine(forceProfileId))}</select></label>
               <button class="btn btn-ghost" style="height:40px;padding:0 8px;font-size:11px;font-weight:bold;border:1px solid #46c8ff;color:#46c8ff;" onclick="reloadChromeTab(${fId})" title="Tải lại trang">
                 🔄 Load
               </button>
-              <button class="btn btn-ghost" style="height:40px;padding:0 8px;font-size:11px;font-weight:bold;border:1px solid #10b981;color:#10b981;" onclick="let p = document.getElementById('videoProfileId_'+${fId}).value; if(p) { addRecentProfile(p); launchProfile(p, true); } else alert('Chọn Profile trước!');" title="Mở Chrome thủ công">
-                🌐 Mở Chrome
+              <button class="btn btn-ghost video-open-browser" style="height:40px;padding:0 8px;font-size:11px;font-weight:bold;border:1px solid #10b981;color:#10b981;" onclick="let p = document.getElementById('videoProfileId_'+${fId}).value; if(p) { addRecentProfile(p); launchProfile(p, true); } else alert('Chọn Profile trước!');" title="Mở trình duyệt thủ công">
+                🌐 Mở
               </button>
               <button id="videoCheckBtn_${fId}" class="btn btn-ghost" style="height:40px;padding:0 8px;font-size:11px;font-weight:bold;border:1px solid #eab308;color:#eab308;" onclick="submitCheckVideoForFid(${fId})" title="Kiểm tra trạng thái Video">
                 👀 Check
@@ -4290,6 +4512,7 @@
             updateVideoCardTitle(fId, sel);
           }
           if (sel) sel.dataset.previousValue = sel.value;
+          syncVideoBrowsers();
         }
 
         setTimeout(() => {
@@ -4585,7 +4808,7 @@
           if (a.info.subOrder !== b.info.subOrder) {
             return a.info.subOrder - b.info.subOrder;
           }
-          return (a.profile.name || '').localeCompare(b.profile.name || '', 'vi');
+          return compareProfileTimes(a.profile, b.profile);
         });
       });
 
@@ -4676,6 +4899,7 @@
         // Keep the visible list intact while it is open: replacing its options
         // during the periodic profile refresh makes the native list jump.
       });
+      syncVideoBrowsers();
     }
 
     function handleVideoProfileChange(fId, selectEl) {
@@ -4701,6 +4925,7 @@
         current.dataset.previousValue = selected;
         updateVideoCardTitle(fId, current);
       }
+      syncVideoBrowsers();
       if (selected) {
         const pObj = (allProfiles || []).find(p => p.id === selected);
         if (pObj) {
@@ -5090,7 +5315,7 @@
           const profileId = document.getElementById(`videoProfileId_${fId}`)?.value;
           if (profileId) {
             try {
-              const engine = document.getElementById("globalBrowserEngine")?.value || "chrome";
+              const engine = profileEngine(profileId);
               const isHeadless = document.getElementById("globalHeadless")?.checked || false;
               const started = await fetch('/api/video/check', {
                 method: 'POST',
@@ -5146,7 +5371,7 @@
             profile_id: profileId,
             is_headless: isHeadless,
             cancel_first: true,
-            engine: document.getElementById("globalBrowserEngine")?.value || "chrome",
+            engine: profileEngine(profileId),
             generate_ip: generateIp
           };
           const res = await fetch('/api/video/check', {
@@ -5346,15 +5571,15 @@
 
       const isHeadless = document.getElementById("globalHeadless") ? document.getElementById("globalHeadless").checked : false;
       formData.append("is_headless", isHeadless);
-      formData.append("browser_engine", document.getElementById("globalBrowserEngine")?.value || "chrome");
-      const generateIp = document.getElementById("globalGenerateIp")?.checked ?? false;
-      const generateHma = document.getElementById("globalGenerateHma")?.checked ?? false;
+      formData.append("browser_engine", profileEngine(profileId));
+      const generateIp = !!document.getElementById("globalGenerateIp")?.checked;
+      const generateHma = !!document.getElementById("globalGenerateHma")?.checked;
       formData.append("generate_ip", generateIp ? "true" : "false");
       formData.append("generate_hma", generateHma ? "true" : "false");
       formData.append("hma_region", getHmaRegion());
       const processingTimeout = document.getElementById("globalProcessingTimeout") ? document.getElementById("globalProcessingTimeout").value : "120";
       formData.append("processing_timeout", processingTimeout);
-      btn.textContent = generateHma ? "🛡️ Đổi IP HMA..." : (generateIp ? "🌐 Mở Chrome + chọn IP..." : "⏳ Mở Chrome...");
+      btn.textContent = generateHma ? "🛡️ Đổi IP HMA..." : (generateIp ? "🌐 Mở Chrome + chọn IP..." : "⏳ Mở trình duyệt...");
 
       const enableExtBtn2 = document.getElementById("globalExtBtn2") ? document.getElementById("globalExtBtn2").checked : false;
       formData.append("enable_ext_btn2", enableExtBtn2);
@@ -6258,10 +6483,11 @@
         const el = document.getElementById('globalSequentialSignup');
         if (el) el.checked = true;
       }
-      if (localStorage.getItem('globalBrowserEngine')) {
-        const el = document.getElementById('globalBrowserEngine');
-        if (el) el.value = localStorage.getItem('globalBrowserEngine');
-      }
+      const engineSelect = document.getElementById('globalBrowserEngine');
+      const savedEngine = localStorage.getItem('globalBrowserEngine');
+      if ([...engineSelect.options].some(option => option.value === savedEngine)) engineSelect.value = savedEngine;
+      updateBrowserInfo();
+      filterProfiles();
       if (localStorage.getItem('globalProcessingTimeout')) {
         const el = document.getElementById('globalProcessingTimeout');
         if (el) el.value = localStorage.getItem('globalProcessingTimeout');
@@ -6736,7 +6962,7 @@
           body: JSON.stringify({
             profile_id: pId,
             is_headless: globalHeadless,
-            engine: document.getElementById("globalBrowserEngine")?.value || "chrome",
+            engine: profileEngine(pId),
             higgs_model: document.getElementById(`videoHiggsModel_${fId}`)?.value || "vip",
             recheck_task_id: recheckTaskId
           })
@@ -7260,7 +7486,7 @@
           body: JSON.stringify({
             profile_id: pId,
             is_headless: isHeadless,
-            engine: document.getElementById("globalBrowserEngine")?.value || "chrome",
+            engine: profileEngine(pId),
             higgs_model: document.getElementById(`videoHiggsModel_${currentFid}`)?.value || "vip"
           })
         })

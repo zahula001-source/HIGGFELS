@@ -1,5 +1,6 @@
 @echo off
 chcp 65001 >nul
+cd /d "%~dp0"
 title Antidetect Tool - Dang chay...
 
 echo.
@@ -40,6 +41,6 @@ echo.
 echo [Nhan Ctrl+C de tat tool]
 echo.
 
-python main.py
+python main.py --open-browser
 
 pause

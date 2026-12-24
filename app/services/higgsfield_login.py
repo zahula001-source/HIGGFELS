@@ -179,17 +179,20 @@ def wait_video_login_state(page, timeout_ms=8000):
     return None
 
 
-def read_free_gens(page, timeout_ms=30000, immediate=False, *, enable=True):
+def read_free_gens(page, timeout_ms=30000, immediate=False, *, enable=True, negative_grace_ms=0):
     """Read remaining free generations. Pass enable=False for a read-only check.
 
     The video editor renders this control asynchronously, so it may appear
     several seconds after the authenticated page and can use a slightly
-    different wrapper after a route refresh.
+    different wrapper after a route refresh. For read-only checks, an optional
+    grace period prevents a transient disabled/zero state from ending the check.
     """
     import time
     import re
     deadline = time.monotonic() + timeout_ms / 1000
     uncounted = None
+    pending_negative = None
+    negative_since = None
     while immediate or time.monotonic() < deadline:
         try:
             result = page.evaluate(r"""readOnly => {
@@ -235,6 +238,8 @@ def read_free_gens(page, timeout_ms=30000, immediate=False, *, enable=True):
         except Exception:
             if immediate:
                 return None
+            pending_negative = None
+            negative_since = None
             page.wait_for_timeout(250)
             continue
 
@@ -250,13 +255,29 @@ def read_free_gens(page, timeout_ms=30000, immediate=False, *, enable=True):
             result['count'] = int(match.group(1)) if match else None
         if immediate:
             return result
-        if not enable and result is not None:
-            if result.get('count') is not None or result.get('disabled'):
+        if not enable:
+            if result is None:
+                pending_negative = None
+                negative_since = None
+            elif result.get('disabled') or result.get('count') == 0:
+                if negative_grace_ms <= 0:
+                    return result
+                if negative_since is None:
+                    negative_since = time.monotonic()
+                pending_negative = result
+                if time.monotonic() - negative_since >= negative_grace_ms / 1000:
+                    return result
+                page.wait_for_timeout(250)
+                continue
+            elif result.get('count') is not None:
                 return result
-            # The switch can render before the remaining-count badge.
-            uncounted = result
-            page.wait_for_timeout(250)
-            continue
+            else:
+                pending_negative = None
+                negative_since = None
+                # The switch can render before the remaining-count badge.
+                uncounted = result
+                page.wait_for_timeout(250)
+                continue
         if result is not None and not result.get('enabled') and not result.get('disabled') and result.get('count') != 0:
             try:
                 page.locator(
@@ -271,7 +292,7 @@ def read_free_gens(page, timeout_ms=30000, immediate=False, *, enable=True):
         if result is not None:
             return result
         page.wait_for_timeout(250)
-    return uncounted
+    return pending_negative if pending_negative is not None else uncounted
 
 
 def read_quality(page, timeout_ms=6000, immediate=False):

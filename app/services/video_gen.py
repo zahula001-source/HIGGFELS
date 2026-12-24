@@ -17,7 +17,8 @@ from app.core.state import pw_lock, video_tasks, video_tasks_chat, check_video_t
 from app.core.config import BASE_DIR, STATIC_DIR, DATA_DIR, PROFILES_FILE
 from app.models import ProfileCreate, LaunchRequest
 from app.manager import manager
-from app.browser_sessions import BROWSER_LABELS, record_browser_open, record_higgsfield_login
+from app.browser_sessions import BROWSER_LABELS, STANDARD_ENGINES, record_browser_open, record_higgsfield_login
+from app import standard_browsers
 from app.browser import launch_profile_with_fallback, close_profile, is_running, list_running, profile_debug_ports
 from app.browser_settings import browser_launch_options
 from app.services.browser_navigation import install_higgsfield_pricing_guard, install_vpn_welcome_guard
@@ -94,6 +95,240 @@ def _select_images_and_close_picker(page, cards, image_button, needed):
     close.wait_for(state="hidden", timeout=5000)
 
 
+def _return_to_genjutsu_composer(page, *, is_lite=False, gen_mode="motion_transfer", timeout_ms=15000):
+    """Return from Edit Video to the requested Genjutsu composer after uploading."""
+    model_pattern = re.compile(
+        r"^Higgsfield\s+Genjutsu\s*(?:\(\s*Lite\s*\)|Lite)$" if is_lite
+        else r"^Higgsfield\s+Genjutsu$",
+        re.I,
+    )
+    model_name = "Higgsfield Genjutsu Lite" if is_lite else "Higgsfield Genjutsu"
+
+    def wait_until(predicate, message):
+        deadline = time.monotonic() + timeout_ms / 1000
+        while time.monotonic() < deadline:
+            try:
+                if predicate():
+                    return
+            except Exception:
+                if page.is_closed():
+                    raise
+            page.wait_for_timeout(100)
+        raise RuntimeError(message)
+
+    create_tab = page.get_by_role("tab", name=re.compile(r"^Create video$", re.I)).last
+    create_tab.wait_for(state="visible", timeout=timeout_ms)
+    if create_tab.get_attribute("aria-selected") != "true":
+        create_tab.click(timeout=timeout_ms)
+    wait_until(
+        lambda: create_tab.get_attribute("aria-selected") == "true",
+        "Không chuyển được sang tab Create video sau khi tải video.",
+    )
+
+    model_trigger = page.locator(
+        'button[data-model-select-trigger="true"]:visible, button[aria-label="Model"]:visible'
+    ).last
+
+    def model_is_selected():
+        if model_trigger.count() and model_trigger.is_visible():
+            if model_trigger.get_by_text(model_pattern, exact=True).count():
+                return True
+            label = re.sub(r"^\s*Model\s*", "", model_trigger.inner_text(timeout=1000), flags=re.I).strip()
+            return bool(model_pattern.fullmatch(label))
+        # Some Genjutsu composers replace the Model trigger after selection.
+        # Require both the model URL and its reference-video field in that case.
+        from urllib.parse import parse_qs, urlsplit
+        model = parse_qs(urlsplit(page.url).query).get("model", [])
+        target = "genjutsu-lite" if is_lite else "genjutsu"
+        reference = page.locator(
+            'button[aria-label*="Add a reference video" i]:visible'
+        ).last
+        has_reference = reference.count() > 0
+        if is_lite:
+            return model == [target] and has_reference
+        has_genjutsu_tabs = (
+            page.get_by_role("tab", name=re.compile(r"^Motion transfer$", re.I)).count() > 0
+            and page.get_by_role("tab", name=re.compile(r"^Objects swap$", re.I)).count() > 0
+        )
+        if not has_reference or not has_genjutsu_tabs:
+            return False
+        if model == [target]:
+            return True
+        # Older composers may not update the URL. In that case, the visible
+        # model button must share a panel with the reference field, not merely
+        # be an unrelated button elsewhere on the page.
+        selected_buttons = page.locator('button:visible').filter(
+            has=page.get_by_text(model_pattern, exact=True)
+        )
+        reference_element = reference.element_handle(timeout=1000)
+        return any(
+            selected_buttons.nth(i).evaluate("""(button, reference) => {
+                if (button.closest('[role=dialog], [role=menu], [role=listbox]')) return false;
+                for (let parent = button.parentElement; parent && parent !== document.body; parent = parent.parentElement)
+                    if (parent.contains(reference)) return true;
+                return false;
+            }""", reference_element) for i in range(selected_buttons.count())
+        )
+
+    wait_until(
+        lambda: model_trigger.count() > 0 or model_is_selected(),
+        "Không thấy nút Model hoặc giao diện Genjutsu sau khi mở Create video.",
+    )
+
+    if not model_is_selected():
+        # A menu may already be open; do not toggle it closed in that case.
+        matching_text = page.get_by_text(model_pattern, exact=True)
+        all_options = page.locator(
+            'button:visible:not([data-model-select-trigger="true"]):not([aria-label="Model"])'
+        ).filter(has=matching_text)
+        prior_options = all_options.element_handles()
+        opened_menu = False
+
+        def menu_options():
+            dialogs = page.locator('[role="dialog"]:visible')
+            dialog_options = dialogs.locator(
+                'button:visible:not([data-model-select-trigger="true"]):not([aria-label="Model"])'
+            ).filter(has=matching_text)
+            if dialogs.count():
+                return dialog_options.all()
+            if not opened_menu:
+                return []
+            # Fallback for a menu without role=dialog: only consider options
+            # that became visible when the model menu was opened.
+            fresh = []
+            for candidate in all_options.all():
+                try:
+                    if not any(candidate.evaluate("(el, old) => el === old", old) for old in prior_options):
+                        fresh.append(candidate)
+                except Exception:
+                    continue
+            return fresh
+
+        visible_dialog_option = page.locator(
+            '[role="dialog"]:visible button:visible:not([data-model-select-trigger="true"])'
+        ).filter(has=matching_text)
+        if visible_dialog_option.count() == 0:
+            model_trigger.click(timeout=timeout_ms)
+            opened_menu = True
+        try:
+            wait_until(
+                lambda: bool(menu_options()),
+                f"Không thấy {model_name} trong menu Model.",
+            )
+        except RuntimeError:
+            if not is_lite:
+                raise
+            # Older Lite layouts have no separate Lite menu entry. The app
+            # already opens this URL at the start of the same task; returning
+            # to it keeps Lite distinct from the regular Genjutsu model.
+            print("  -> Không thấy Lite trong menu; trở lại trang Genjutsu Lite.", flush=True)
+            page.goto(
+                "https://higgsfield.ai/ai/video?model=genjutsu-lite",
+                wait_until="domcontentloaded", timeout=30000,
+            )
+            wait_until(model_is_selected, "Không xác nhận được giao diện Genjutsu Lite.")
+        else:
+            options = menu_options()
+            if len(options) != 1:
+                raise RuntimeError(f"Không xác định được duy nhất mục {model_name} trong menu Model.")
+            option = options[0]
+            if not option.is_enabled():
+                raise RuntimeError(f"Model {model_name} đang bị vô hiệu hóa.")
+            option.click(timeout=timeout_ms)
+            wait_until(model_is_selected, f"Đã chọn {model_name} nhưng chưa xác nhận được model.")
+            print(f"  -> Đã chọn model {model_name}.", flush=True)
+    else:
+        print(f"  -> Model {model_name} đã được chọn.", flush=True)
+
+    if not is_lite:
+        mode_name = "Objects swap" if gen_mode == "objects_swap" else "Motion transfer"
+        mode_tab = page.get_by_role("tab", name=re.compile(rf"^{re.escape(mode_name)}$", re.I)).last
+        mode_tab.wait_for(state="visible", timeout=timeout_ms)
+        if mode_tab.get_attribute("aria-selected") != "true":
+            mode_tab.click(timeout=timeout_ms)
+        wait_until(
+            lambda: mode_tab.get_attribute("aria-selected") == "true",
+            f"Không chuyển được sang chế độ {mode_name}.",
+        )
+        print(f"  -> Đã chọn chế độ {mode_name}.", flush=True)
+
+    reference_button = page.locator('button[aria-label*="Add a reference video" i]:visible').last
+    reference_button.wait_for(state="visible", timeout=timeout_ms)
+    return reference_button
+
+
+def _select_uploaded_reference_video(page, reference_button, file_name):
+    """Select the newly uploaded video from the Create Video asset library."""
+    reference_button.click(timeout=5000, force=True)
+    print("  -> Đã mở Add a reference video trong Create Video.", flush=True)
+
+    all_tab = page.get_by_role("tab", name="All", exact=True).last
+    all_tab.wait_for(state="visible", timeout=15000)
+    all_tab.click(timeout=5000, force=True)
+    print("  -> Đã mở tab All; tìm video vừa upload.", flush=True)
+
+    # Upload media is not a selectable card. New uploads appear first in All.
+    asset_cards = page.locator('div[data-assets-picker-selectable-card="true"]:visible')
+    asset_count = 0
+    for _ in range(30):
+        asset_count = asset_cards.count()
+        if asset_count > 0:
+            break
+        page.wait_for_timeout(1000)
+    if asset_count == 0:
+        raise RuntimeError("Tab All chưa có card thư viện để chọn")
+    print(f"  -> Tab All có {asset_count} card thư viện.", flush=True)
+
+    # Video previews may only mount on hover. Otherwise retain the existing
+    # fallback to the first card, where the newest upload is expected.
+    newest_asset = None
+    for card_index in range(asset_count):
+        candidate = asset_cards.nth(card_index)
+        try:
+            candidate.scroll_into_view_if_needed(timeout=3000)
+            candidate.hover(timeout=3000)
+            candidate.locator("video").wait_for(state="attached", timeout=1200)
+            newest_asset = candidate
+            break
+        except Exception:
+            continue
+    if newest_asset is None:
+        newest_asset = asset_cards.first
+        print("  -> Preview video chưa mount trong DOM; sẽ chọn card đầu tiên của All.", flush=True)
+    newest_asset_id = newest_asset.get_attribute("aria-label") or "(không có ID)"
+    print(f"  -> Đang chọn card video trong All: {newest_asset_id}.", flush=True)
+    newest_asset.scroll_into_view_if_needed(timeout=5000)
+    newest_asset.click(timeout=5000, force=True)
+    page.wait_for_timeout(800)
+
+    attached_video = page.locator('button[aria-label="Remove video"]:visible').last
+    try:
+        attached_video.wait_for(state="visible", timeout=8000)
+    except Exception:
+        try:
+            if newest_asset.get_attribute("aria-pressed") != "true":
+                newest_asset.press("Enter", timeout=3000)
+                print("  -> Card chưa gắn video; gửi Enter để chọn card.", flush=True)
+        except Exception:
+            pass
+
+    try:
+        picker_close = page.locator('button[aria-label="Close assets picker"]:visible').last
+        if picker_close.is_visible(timeout=1200):
+            picker_close.click(timeout=5000, force=True)
+            print("  -> Đã đóng picker sau khi chọn video.", flush=True)
+    except Exception:
+        pass
+
+    try:
+        attached_video.wait_for(state="visible", timeout=15000)
+    except Exception as e:
+        raise RuntimeError(
+            f"Đã chọn video trong thư viện nhưng chưa thấy video gắn vào Create Video: {e}"
+        )
+    print(f"  -> Đã gắn video mới nhất ({file_name}) vào Create Video.", flush=True)
+
+
 def _close_blank_tabs(context, keep_page=None):
     """Close stray about:blank/new-tab pages while preserving one useful browser tab."""
     try:
@@ -143,6 +378,7 @@ def _open_browser_with_fp(p, profile, ext_path, attempt=1, enable_ext_btn2=False
             install_upgrade_plan_guard(context)
             install_higgsfield_pricing_guard(context)
             _close_blank_tabs(context)
+            record_browser_open(runtime_dir)
             return context, True
             
     args = [
@@ -274,6 +510,8 @@ def _open_browser_with_fp(p, profile, ext_path, attempt=1, enable_ext_btn2=False
         if engine == "aliasmode":
             from app.aliasmode import ensure_binary
             browser_options = {"executable_path": str(ensure_binary())}
+        elif engine in STANDARD_ENGINES:
+            browser_options = {"executable_path": str(standard_browsers.executable(p.chromium, engine))}
         else:
             browser_options = browser_launch_options()
         context = p.chromium.launch_persistent_context(
@@ -654,6 +892,7 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
     else:
         save_path = str(Path(save_path))
 
+    standard = engine in STANDARD_ENGINES
     if engine != "aliasmode":
         manager.randomize_fingerprint(profile_id)
     profile = manager.get_profile(profile_id)
@@ -1888,7 +2127,7 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                         raise RuntimeError("Higgsfield báo Failed to upload media")
 
                     # Đóng picker Edit Video sau khi upload xong.
-                    picker_close = pg.locator('button[aria-label="Close assets picker"]').last
+                    picker_close = pg.locator('button[aria-label="Close assets picker"]:visible').last
                     try:
                         if picker_close.is_visible(timeout=2500):
                             picker_close.click(timeout=5000, force=True)
@@ -1897,95 +2136,13 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                         pg.keyboard.press("Escape")
                     pg.wait_for_timeout(800)
 
-                    # Quay lại Create Video, mở ô reference video và dùng đúng asset video mới nhất.
-                    create_tab = pg.get_by_role(
-                        "tab", name=re.compile(r"^Create video$", re.I)
-                    ).last
-                    create_tab.wait_for(state="visible", timeout=15000)
-                    create_tab.click(timeout=5000, force=True)
-                    print("  -> Đã quay lại tab Create Video.", flush=True)
-
-                    reference_button = pg.locator(
-                        'button[aria-label*="Add a reference video" i]:visible'
-                    ).last
-                    reference_button.wait_for(state="visible", timeout=15000)
-                    reference_button.click(timeout=5000, force=True)
-                    print("  -> Đã mở Add a reference video trong Create Video.", flush=True)
-
-                    all_tab = pg.get_by_role("tab", name="All", exact=True).last
-                    all_tab.wait_for(state="visible", timeout=15000)
-                    all_tab.click(timeout=5000, force=True)
-                    print("  -> Đã mở tab All; tìm video vừa upload.", flush=True)
-
-                    # Tile Upload media không có data-assets-picker-selectable-card.
-                    # Card media trong thư viện có selector ổn định này; chọn card đầu tiên
-                    # (video vừa upload được đưa lên đầu danh sách All).
-                    asset_cards = pg.locator('div[data-assets-picker-selectable-card="true"]:visible')
-                    asset_count = 0
-                    for _ in range(30):
-                        asset_count = asset_cards.count()
-                        if asset_count > 0:
-                            break
-                        pg.wait_for_timeout(1000)
-                    if asset_count == 0:
-                        raise RuntimeError("Tab All chưa có card thư viện để chọn")
-                    print(f"  -> Tab All có {asset_count} card thư viện.", flush=True)
-
-                    # Preview <video> có thể chỉ được mount sau khi hover. Ưu tiên
-                    # card đầu tiên thực sự chứa video; nếu UI không gắn preview node,
-                    # dùng card đầu tiên vì All đang sắp asset vừa upload lên trước.
-                    newest_asset = None
-                    for card_index in range(asset_count):
-                        candidate = asset_cards.nth(card_index)
-                        try:
-                            candidate.scroll_into_view_if_needed(timeout=3000)
-                            candidate.hover(timeout=3000)
-                            candidate.locator("video").wait_for(state="attached", timeout=1200)
-                            newest_asset = candidate
-                            break
-                        except Exception:
-                            continue
-                    if newest_asset is None:
-                        newest_asset = asset_cards.first
-                        print(
-                            "  -> Preview video chưa mount trong DOM; sẽ chọn card đầu tiên của All.",
-                            flush=True,
-                        )
-                    newest_asset_id = newest_asset.get_attribute("aria-label") or "(không có ID)"
-                    print(f"  -> Đang chọn card đầu tiên trong All: {newest_asset_id}.", flush=True)
-                    newest_asset.scroll_into_view_if_needed(timeout=5000)
-                    newest_asset.click(timeout=5000, force=True)
-                    pg.wait_for_timeout(800)
-                    print("  -> Đã click card đầu tiên trong All.", flush=True)
-
-                    attached_video = pg.locator('button[aria-label="Remove video"]:visible').last
-                    try:
-                        attached_video.wait_for(state="visible", timeout=8000)
-                    except Exception:
-                        # Card này là role=button/aria-pressed; dùng Enter nếu click chuột
-                        # chỉ focus card mà phiên bản UI hiện tại chưa commit selection.
-                        try:
-                            if newest_asset.get_attribute("aria-pressed") != "true":
-                                newest_asset.press("Enter", timeout=3000)
-                                print("  -> Card chưa gắn video; gửi Enter để chọn card.", flush=True)
-                        except Exception:
-                            pass
-
-                    try:
-                        picker_close = pg.locator('button[aria-label="Close assets picker"]').last
-                        if picker_close.is_visible(timeout=1200):
-                            picker_close.click(timeout=5000, force=True)
-                            print("  -> Đã đóng picker sau khi chọn video.", flush=True)
-                    except Exception:
-                        pass
-
-                    try:
-                        attached_video.wait_for(state="visible", timeout=15000)
-                    except Exception as e:
-                        raise RuntimeError(
-                            f"Đã chọn video trong thư viện nhưng chưa thấy video gắn vào Create Video: {e}"
-                        )
-                    print(f"  -> Đã gắn video mới nhất ({file_name}) vào Create Video.", flush=True)
+                    # The new Create Video UI can reopen on Seedance. Restore the
+                    # requested Genjutsu model and mode before selecting the asset.
+                    reference_button = _return_to_genjutsu_composer(
+                        pg, is_lite=bool(is_lite), gen_mode=gen_mode,
+                    )
+                    print("  -> Đã quay lại Create Video với model Genjutsu.", flush=True)
+                    _select_uploaded_reference_video(pg, reference_button, file_name)
 
                 def replace_invalid_reference_video(pg):
                     """Xóa video đang chọn, rồi chọn lại video đã có trong thư viện Recent."""
@@ -2051,26 +2208,8 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                 if master_attempt == 0 and (images_to_upload or videos_to_upload):
                     clear_existing_composer_media(page)
                 
-                # 2. Upload Ảnh (Có cơ chế Retry riêng)
-                if images_to_upload and not images_uploaded:
-                    for attempt in range(3):
-                        try:
-                            print(f"=== BẮT ĐẦU UPLOAD ẢNH ({len(images_to_upload)} file) (Lần {attempt+1}) ===")
-                            video_tasks[task_id] = {**video_tasks.get(task_id, {}), "status": "running", "message": f"Đang tải {len(images_to_upload)} ảnh lên..."}
-                            # Web tự hiển thị ảnh mới nhất lên đầu (đảo ngược thứ tự)
-                            # -> Đảo ngược list trước khi upload để kết quả cuối đúng thứ tự gốc (1,2,3)
-                            upload_and_select(page, "Add reference images", list(reversed(images_to_upload)))
-                    
-                            images_uploaded = True
-                            break # Thành công thì thoát loop ảnh
-                        except Exception as e:
-                            if "ReloadRequired" in str(e):
-                                # Raise lên master_attempt để reload và làm lại cả ảnh + video từ đầu
-                                print("  -> Lỗi upload ảnh (ReloadRequired), chuyển lên master loop để retry toàn bộ...")
-                                raise e
-                            raise e
-
-                # 3. Upload Video (Có cơ chế Retry riêng)
+                # 2. Upload video first: switching away from Edit Video and back
+                # to Genjutsu can reset media already attached to the composer.
                 if videos_to_upload and not videos_uploaded:
                     for attempt in range(3):
                         try:
@@ -2086,6 +2225,24 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                                 # Raise lên master_attempt để reload và làm lại cả ảnh + video từ đầu
                                 # (Không retry nội bộ vì sau reload ảnh bị mất, video vẫn fail)
                                 print("  -> Lỗi upload video (ReloadRequired), chuyển lên master loop để retry toàn bộ...")
+                                raise e
+                            raise e
+
+                # 3. Attach images after the requested model has been restored.
+                if images_to_upload and not images_uploaded:
+                    for attempt in range(3):
+                        try:
+                            print(f"=== BẮT ĐẦU UPLOAD ẢNH ({len(images_to_upload)} file) (Lần {attempt+1}) ===")
+                            video_tasks[task_id] = {**video_tasks.get(task_id, {}), "status": "running", "message": f"Đang tải {len(images_to_upload)} ảnh lên..."}
+                            # The library shows newest first; reverse the upload order
+                            # so the selected images retain the original order.
+                            upload_and_select(page, "Add reference images", list(reversed(images_to_upload)))
+
+                            images_uploaded = True
+                            break
+                        except Exception as e:
+                            if "ReloadRequired" in str(e):
+                                print("  -> Lỗi upload ảnh (ReloadRequired), chuyển lên master loop để retry toàn bộ...")
                                 raise e
                             raise e
 
@@ -2292,6 +2449,10 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                         raise RuntimeError("Không thấy Processing sau lần Generate cuối và đã kiểm tra lại History.") from e
                     if master_attempt == 2:
                         raise Exception("Đã thử tải lại trang 3 lần nhưng vẫn thất bại!")
+                    # Reload clears the composer even when media was uploaded
+                    # successfully during the previous attempt.
+                    images_uploaded = False
+                    videos_uploaded = False
                     continue
                 raise e
 
@@ -2688,6 +2849,9 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
             else:
                 video_tasks[task_id] = {**video_tasks.get(task_id, {}), "status": "error", "message": "Timeout 10 phút: Video không xuất hiện trên higgsfield.ai."}
 
+        if standard:
+            return
+
         # ── BƯỚC 12: Xóa tài khoản (Delete Account) ─────────
         video_tasks[task_id]["message"] = video_tasks[task_id].get("message", "") + "\nĐang hủy hoạt động và Xóa tài khoản..."
         
@@ -2960,6 +3124,9 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
             video_tasks[task_id].update(status="error", message=f"Không mở được {browser_label}: {message}")
             return
 
+        if standard and "higgsfield_logout" in str(e):
+            video_tasks[task_id].update(status="error", message=standard_browsers.MANUAL_LOGIN)
+            return
         if "higgsfield_logout" in str(e):
             print(f"--- Bị văng! Báo cho frontend tự động thử lại task {task_id}...")
             video_tasks[task_id] = {**video_tasks.get(task_id, {}), 

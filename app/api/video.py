@@ -18,12 +18,13 @@ from app.browser import (
     launch_profile_with_fallback, close_profile, is_running, list_running,
     profile_debug_ports, profile_runtime_dir,
 )
-from app.browser_sessions import BROWSER_LABELS, browser_session_info
+from app.browser_sessions import BROWSER_LABELS, STANDARD_ENGINES
 from app.browser_settings import PROFILE_PROXY_REQUIRED, browser_launch_options
 
 router = APIRouter()
 _video_worker_lock = threading.Lock()
 _video_workers = {}
+STANDARD_CANCEL_MESSAGE = "Trình duyệt này không hỗ trợ Cancel + Gen. Bạn có thể kiểm tra video bằng nút Check."
 
 class DeleteAccountDirectReq(BaseModel):
     profile_id: str
@@ -79,27 +80,6 @@ def _start_video_worker(task_id, task, target, args, **kwargs):
                 video_tasks[task_id] = previous_task
             raise
 
-
-def _preferred_check_engine(profile, requested_engine):
-    engines = ("cloakbrowser", "aliasmode")
-    if requested_engine not in engines or not profile.user_data_dir:
-        return requested_engine
-
-    previous_sessions = set()
-    for task in tuple(video_tasks.values()):
-        params = task.get("params") or {}
-        if params.get("profile_id") == profile.id and (task.get("status") == "success" or task.get("video_recheck")):
-            previous_sessions.add(params.get("browser_engine"))
-
-    choices = []
-    for engine in engines:
-        opened_at, signed_in = browser_session_info(profile_runtime_dir(profile, engine, prepare=False))
-        if opened_at and signed_in is None and engine in previous_sessions:
-            signed_in = True
-        if opened_at or signed_in is True:
-            priority = {True: 2, None: 1, False: 0}[signed_in]
-            choices.append((priority, opened_at, engine == requested_engine, engine))
-    return max(choices)[-1] if choices else requested_engine
 
 @router.post("/api/video/create")
 async def create_video(request: Request):
@@ -248,8 +228,6 @@ async def create_video(request: Request):
 def api_check_video(req: CheckVideoReq):
     profile = _check_video_profile_network(req.profile_id)
     engine, is_headless = req.engine, req.is_headless
-    if not req.recheck_task_id:
-        engine = _preferred_check_engine(profile, engine)
     params = {
         "profile_id": req.profile_id, "check_task": True, "higgs_model": req.higgs_model,
         "browser_engine": engine, "is_headless": is_headless,
@@ -282,7 +260,8 @@ def api_check_video(req: CheckVideoReq):
     _start_video_worker(
         task_id, task, run_check_video_automation, (task_id, req.profile_id, is_headless),
         cancel_first=req.cancel_first and not req.recheck_task_id, engine=engine,
-        generate_ip=req.generate_ip and not req.recheck_task_id, higgs_model=params["higgs_model"],
+        generate_ip=req.generate_ip and not req.recheck_task_id,
+        higgs_model=params["higgs_model"],
     )
     return {"ok": True, "task_id": task_id}
 
@@ -392,7 +371,7 @@ def video_status(task_id: str):
         profile_id = params.get("profile_id")
         profile = manager.get_profile(profile_id) if profile_id else None
         engine = params.get("browser_engine")
-        engines = (engine,) if engine else ("cloakbrowser", "chrome", "aliasmode")
+        engines = (engine,) if engine else ("cloakbrowser", "chrome", "aliasmode", *STANDARD_ENGINES)
         cdp_alive = False
         if profile and profile.user_data_dir:
             for active_engine in engines:

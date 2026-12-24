@@ -66,6 +66,29 @@ def has_microsoft_password_lockout(page):
         return False
 
 
+def has_microsoft_password_unavailable(page):
+    """Detect Microsoft's visible password-unavailable message."""
+    try:
+        if urlsplit(page.url).hostname not in {
+            "login.live.com", "login.microsoftonline.com", "login.microsoft.com", "account.live.com",
+        }:
+            return False
+        alerts = page.locator(
+            '[role="alert"]:visible, .fui-Field__validationMessage:visible, '
+            '[id$="__validationMessage"]:visible, #passwordError:visible, #i0118Error:visible'
+        ).filter(has_text=re.compile(
+            r"password\s+sign[\s-]*in\s+(?:isn['’]t|is\s+not)\s+available", re.IGNORECASE,
+        ))
+        if alerts.count() > 0:
+            return True
+        messages = page.get_by_text(re.compile(
+            r"password\s+sign[\s-]*in\s+(?:isn['’]t|is\s+not)\s+available", re.IGNORECASE,
+        ))
+        return any(messages.nth(index).is_visible(timeout=200) for index in range(messages.count()))
+    except Exception:
+        return False
+
+
 class MailboxAccessDenied(RuntimeError):
     """The provider denied access; retrying the same client is not useful."""
 
@@ -169,6 +192,7 @@ def _extract_microsoft_code(text: str) -> Optional[str]:
         r"(?:安全代[码碼]|安全[码碼]|验[证證][码碼]|驗證[码碼]|一次性(?:代[码碼]|[码碼]))\s*(?:是|为|為|是：)?\s*[:：]?\s*(?:<[^>]+>\s*)*([0-9]{6,8})(?![0-9])",
         # Các dạng khác: "Verification code: 899030" / "Your code is: 899030"
         r"(?:verification|account|confirmation)\s+code(?:\s+is)?\s*[:：]?\s*(?:<[^>]+>)*\s*(\d{6})\b",
+        r"(?:sign[- ]in|log[- ]in|login)\s+code(?:\s+is)?\s*[:：]?\s*(?:<[^>]+>\s*)*(\d{6,8})\b",
         r"your\s+code\s+is\s*[:：]?\s*(?:<[^>]+>)*\s*(\d{6})\b",
         # Fallback: "code: 899030"
         r"\bcode\s*[:：]\s*(?:<[^>]+>)*\s*(\d{6})\b",
@@ -341,7 +365,7 @@ def _read_visible_fviainboxes_code(page) -> Optional[str]:
                 const text = pane.innerText;
                 const senderIndex = text.toLowerCase().indexOf(address);
                 if (senderIndex < 0) continue;
-                if (!/security code|single[- ]use code|mã dùng một lần|mã bảo mật|安全代[码碼]|安全[码碼]|验证码|驗證碼|一次性(?:代[码碼]|[码碼])/i.test(text)) continue;
+                if (!/security code|single[- ]use code|sign[- ]in\s+code|mã dùng một lần|mã bảo mật|安全代[码碼]|安全[码碼]|验证码|驗證碼|一次性(?:代[码碼]|[码碼])/i.test(text)) continue;
                 const message = text.slice(senderIndex + address.length);
                 const copyControls = pane.querySelectorAll('button, [role="button"], [title*="copy" i], [aria-label*="copy" i], [data-code], span, div');
                 let badge = '';
@@ -434,37 +458,6 @@ def read_code_in_fviainboxes_tab(
             return true;
         }"""
 
-        def snapshot_visible_codes():
-            """Capture codes already rendered before a new Get Email request."""
-            codes = set()
-            try:
-                visible_code = _read_visible_fviainboxes_code(page)
-                if visible_code:
-                    codes.add(visible_code)
-            except Exception:
-                pass
-            try:
-                frames = page.locator('iframe[title="Email content"]:visible')
-                for index in range(frames.count()):
-                    iframe = frames.nth(index).element_handle()
-                    frame = iframe.content_frame() if iframe else None
-                    if frame is None:
-                        continue
-                    for selector in ("td#i4", "body"):
-                        try:
-                            loc = frame.locator(selector)
-                            if loc.count() == 0:
-                                continue
-                            text = loc.first.inner_text(timeout=300) or loc.first.text_content(timeout=300) or ""
-                            code = _extract_microsoft_code(text)
-                            if code:
-                                codes.add(code)
-                        except Exception:
-                            pass
-            except Exception:
-                pass
-            return codes
-
         for attempt in range(4):
             if time.monotonic() >= deadline:
                 break
@@ -483,17 +476,9 @@ def read_code_in_fviainboxes_tab(
                     raise TimeoutError("Get Email vẫn đang tải")
                 dismiss_fviainboxes_notice(page)
                 page.wait_for_timeout(250)
-            # Never accept the code that was already visible before this
-            # request.  Some mailbox responses re-render the old selected
-            # message first and only replace it with the new message later.
+            # Exclude codes already tried or rejected. A new code may already
+            # be visible before, or appear immediately after, Get Email.
             request_excluded = set(excluded)
-            # On a fresh mailbox read with no prior code, an already-rendered
-            # message may be the only available result (some mailbox builds do
-            # not re-run the request handler).  Once a previous/tried code is
-            # known, snapshot the current DOM and require the next request to
-            # produce something different from it.
-            if excluded or attempt > 0:
-                request_excluded.update(snapshot_visible_codes())
             print(f"fviainboxes: requested inbox ({attempt + 1}/4)")
             page.wait_for_timeout(1000)
             opened = False
@@ -514,11 +499,11 @@ def read_code_in_fviainboxes_tab(
                         if rows.count() == 0:
                             rows = page.locator('button:visible, [role="button"]:visible, .cursor-pointer:visible').filter(
                                 has=page.get_by_text("account-security-noreply", exact=True),
-                            ).filter(has_text=re.compile(r"security code|single[- ]use code|mã bảo mật|安全代[码碼]|验证码|驗證碼|一次性", re.I))
+                            ).filter(has_text=re.compile(r"security code|single[- ]use code|sign[- ]in\s+code|mã bảo mật|安全代[码碼]|验证码|驗證碼|一次性", re.I))
                     if rows.count():
                         # Ưu tiên thư có tiêu đề liên quan đến mã xác minh.
                         code_rows = rows.filter(
-                            has_text=re.compile(r"security code|single[- ]use code|mã dùng một lần|mã bảo mật|安全代[码碼]|验证码|驗證碼|一次性", re.I)
+                            has_text=re.compile(r"security code|single[- ]use code|sign[- ]in\s+code|mã dùng một lần|mã bảo mật|安全代[码碼]|验证码|驗證碼|一次性", re.I)
                         )
                         row = code_rows.first if code_rows.count() else rows.first
                         opened = row.evaluate(click_dom, timeout=1000)
@@ -633,8 +618,36 @@ def read_code_in_fviainboxes_tab(
                 break
 
 
+def has_microsoft_code_entry(page) -> bool:
+    """Recognize Microsoft's visible verification-code screen."""
+    try:
+        if urlsplit(page.url).hostname not in {
+            "login.live.com", "login.microsoftonline.com", "login.microsoft.com", "account.live.com",
+        }:
+            return False
+        fields = page.locator(
+            'input[id^="codeEntry-"]:visible, '
+            '[data-testid="codeEntry"] input:visible, '
+            '[data-testid="codeInputWrapper"] input:visible, '
+            'input[aria-label*="Enter code digit" i]:visible, '
+            '#iOttText:visible, input[name="otc"]:visible, '
+            'input[autocomplete="one-time-code"]:visible, '
+            'input[id^="idTxtBx_SAOTCC_OTC"]:visible'
+        )
+        if fields.count():
+            return True
+        headings = page.get_by_text(re.compile(
+            r"^(?:enter (?:your|the) (?:security )?code|nhập mã(?: bảo mật)?)$", re.I
+        ), exact=True)
+        return any(headings.nth(index).is_visible(timeout=200) for index in range(headings.count()))
+    except Exception:
+        return False
+
+
 def click_use_password(page) -> bool:
     """Check the current DOM and click 'Use your password' / 'Sử dụng mật khẩu của bạn'."""
+    if has_microsoft_code_entry(page):
+        return False
     selectors = [
         'span[role="button"]:has-text("Use your password")',
         'span.fui-Link:has-text("Use your password")',
@@ -782,16 +795,50 @@ def recovery_option_matches(option_text: str, recovery_email: str) -> bool:
     if len(prefix) != 2 or not domain:
         return False
     address_pattern = re.compile(
-        rf"(?<![a-z0-9._%+-])([a-z0-9._%+-]+)(?:[*•.…·]+)?@{re.escape(domain)}(?![a-z0-9.-])",
+        rf"(?<![a-z0-9._%+-])([a-z0-9_%+-]+(?:\.[a-z0-9_%+-]+)*)([*•.…·]+)?@{re.escape(domain)}(?![a-z0-9.-])",
         re.IGNORECASE,
     )
     return any(
-        match.group(1).lower().startswith(prefix)
+        (len(match.group(1)) >= 2 and local_part.startswith(match.group(1).lower()) if match.group(2)
+         else local_part == match.group(1).lower())
         for match in address_pattern.finditer(str(option_text or ""))
     )
 
 
-def click_recovery_email_tile(page, recovery_email: str = "") -> bool:
+def click_almost_there_email_option(page, recovery_email: str = "") -> bool:
+    """Choose an available email-code option, preferring the stored mailbox."""
+    try:
+        choices = page.get_by_text(re.compile(
+            r"^\s*(?:send\s+a\s+code\s+to|gửi\s+mã\s+đến)\s+\S+@\S+\s*$", re.I
+        ))
+        candidates = []
+        for index in range(choices.count()):
+            candidate = choices.nth(index)
+            if not candidate.is_visible(timeout=250):
+                continue
+            if candidate.evaluate("""el => !!el.closest(
+                '[disabled], [aria-disabled="true"], [inert]'
+            )"""):
+                continue
+            text = candidate.inner_text(timeout=300) or ""
+            candidates.append((candidate, recovery_option_matches(text, recovery_email)))
+        if not candidates:
+            return False
+        candidate, matched = next((item for item in candidates if item[1]), candidates[0])
+        candidate.scroll_into_view_if_needed(timeout=1000)
+        candidate.click(timeout=2500)
+        page.wait_for_timeout(700)
+        if matched:
+            print("[microsoft] Selected an email-code option matching the saved recovery address")
+        else:
+            print("[microsoft] Selected an available email-code option; it may not match the saved recovery address")
+        return True
+    except Exception as error:
+        print(f"[microsoft] Unable to select an email-code option: {type(error).__name__}")
+        return False
+
+
+def click_recovery_email_tile(page, recovery_email: str = "", *, before_click=None, require_unique=False) -> bool:
     """Click only the tile whose masked address matches the stored email."""
     target = str(recovery_email or "").strip().lower()
     domain = target.rsplit("@", 1)[-1] if "@" in target else ""
@@ -800,6 +847,12 @@ def click_recovery_email_tile(page, recovery_email: str = "") -> bool:
         print("[click_recovery_tile] Missing recovery prefix; refusing ambiguous choice")
         return False
     selectors = [
+        'a:has-text("Send a code to")',
+        'button:has-text("Send a code to")',
+        '[role="button"]:has-text("Send a code to")',
+        'a:has-text("Gửi mã đến")',
+        'button:has-text("Gửi mã đến")',
+        '[role="button"]:has-text("Gửi mã đến")',
         '[data-testid="tile"][aria-label*="Send a code to" i]',
         '[data-testid="tile"]:has-text("Send a code to")',
         '[role="listitem"] [data-testid="tile"]:has-text("Send a code")',
@@ -807,6 +860,40 @@ def click_recovery_email_tile(page, recovery_email: str = "") -> bool:
         '[role="listitem"] [role="group"][aria-label*="Send a code to" i]',
         '[role="listitem"]:has-text("Send a code to")',
     ]
+    if require_unique:
+        # The password page may render this option as a plain Fluent UI span.
+        # Masked addresses are ambiguous if more than one visible option matches.
+        try:
+            matches = []
+            text_options = page.get_by_text(re.compile(
+                r"^\s*(?:send\s+a\s+code\s+to|gửi\s+mã\s+đến)\s+\S+\s*$", re.I
+            ))
+            groups = (text_options, page.locator(", ".join(selectors[:6])),
+                      page.locator(", ".join(selectors[6:])))
+            for choices in groups:
+                for index in range(choices.count()):
+                    candidate = choices.nth(index)
+                    if not candidate.is_visible(timeout=250):
+                        continue
+                    label = candidate.get_attribute("aria-label") or ""
+                    text = candidate.inner_text(timeout=300) or ""
+                    if recovery_option_matches(" ".join((label, text)), target):
+                        matches.append(candidate)
+                if matches:
+                    break
+            if len(matches) != 1:
+                return False
+            candidate = matches[0]
+            candidate.scroll_into_view_if_needed(timeout=1000)
+            if before_click:
+                before_click()
+            candidate.click(force=True, timeout=2500)
+            page.wait_for_timeout(700)
+            print(f"[click_recovery_tile] Clicked matching {prefix}*@{domain} option")
+            return True
+        except Exception as error:
+            print(f"[click_recovery_tile] Unable to select matching option: {type(error).__name__}")
+            return False
     for sel in selectors:
         try:
             loc = page.locator(sel)
@@ -823,6 +910,8 @@ def click_recovery_email_tile(page, recovery_email: str = "") -> bool:
                 except Exception:
                     continue
                 candidate.scroll_into_view_if_needed(timeout=1000)
+                if before_click:
+                    before_click()
                 candidate.click(force=True, timeout=2500)
                 page.wait_for_timeout(700)
                 print(f"[click_recovery_tile] Clicked matching {prefix}*@{domain} option via selector: {sel}")
@@ -831,14 +920,16 @@ def click_recovery_email_tile(page, recovery_email: str = "") -> bool:
             pass
 
     try:
-        clicked = page.evaluate("""([domain, prefix]) => {
+        if before_click:
+            before_click()
+        clicked = page.evaluate("""([domain, localPart]) => {
             const visible = (el) => {
                 const style = window.getComputedStyle(el);
                 const rect = el.getBoundingClientRect();
                 return style.display !== 'none' && style.visibility !== 'hidden' &&
                     style.opacity !== '0' && rect.width > 0 && rect.height > 0;
             };
-            const addressPattern = /([a-z0-9._%+-]+)(?:[*•.…·]+)?@([a-z0-9.-]+\\.[a-z]{2,})/ig;
+            const addressPattern = /([a-z0-9_%+-]+(?:\\.[a-z0-9_%+-]+)*)([*•.…·]+)?@([a-z0-9.-]+\\.[a-z]{2,})/ig;
             const tiles = document.querySelectorAll(
                 '[data-testid="tile"], [role="group"][aria-label*="Send a code to" i]'
             );
@@ -847,7 +938,9 @@ def click_recovery_email_tile(page, recovery_email: str = "") -> bool:
                 const text = (tile.innerText || tile.textContent || '').replace(/\\s+/g, ' ');
                 if (!visible(tile) || !text.toLowerCase().includes('send a code to')) continue;
                 const matchesTarget = [...(label + ' ' + text).matchAll(addressPattern)].some(match =>
-                    match[1].toLowerCase().startsWith(prefix) && match[2].toLowerCase() === domain
+                    match[3].toLowerCase() === domain && (match[2]
+                        ? match[1].length >= 2 && localPart.startsWith(match[1].toLowerCase())
+                        : localPart === match[1].toLowerCase())
                 );
                 addressPattern.lastIndex = 0;
                 if (!matchesTarget) continue;
@@ -855,7 +948,7 @@ def click_recovery_email_tile(page, recovery_email: str = "") -> bool:
                 return true;
             }
             return false;
-        }""", [domain, prefix])
+        }""", [domain, target.split("@", 1)[0]])
         if clicked:
             page.wait_for_timeout(700)
             print(f"[click_recovery_tile] Clicked matching {prefix}*@{domain} option via JS evaluation")

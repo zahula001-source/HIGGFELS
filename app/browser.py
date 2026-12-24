@@ -8,7 +8,8 @@ V19 - DAI TU THAT SU - Fix tab xoay 100%
 import os, sys, json, time, threading, subprocess, shutil, random
 from pathlib import Path
 from typing import Dict
-from .browser_sessions import record_browser_open
+from .browser_sessions import BROWSER_LABELS, STANDARD_ENGINES, browser_last_opened, record_browser_open
+from . import standard_browsers
 from .fingerprint import get_proxy_dict
 from .models import BrowserProxyConfig
 
@@ -20,6 +21,68 @@ LOGS_DIR.mkdir(parents=True, exist_ok=True)
 running_browsers: Dict[str, subprocess.Popen] = {}
 running_lock = threading.RLock()
 profile_locks = {}
+_latest_runners = {}
+_runner_exit_callbacks = set()
+_runner_exit_lock = threading.Lock()
+_suppressed_runner_exit_callbacks = set()
+
+
+def register_runner_exit_callback(callback):
+    with _runner_exit_lock:
+        _runner_exit_callbacks.add(callback)
+
+
+def _watch_runner_exit(profile_id, proc):
+    try:
+        proc.wait()
+    except Exception:
+        return
+
+    # Serialize cleanup with launches so an old runner cannot cancel work
+    # belonging to a new Chrome session for the same profile.
+    with profile_lock(profile_id):
+        with running_lock:
+            if _latest_runners.get(profile_id) is not proc:
+                return
+            if running_browsers.get(profile_id) is proc:
+                running_browsers.pop(profile_id, None)
+            _latest_runners.pop(profile_id, None)
+
+        with _runner_exit_lock:
+            suppressed = proc in _suppressed_runner_exit_callbacks
+            _suppressed_runner_exit_callbacks.discard(proc)
+            callbacks = tuple(_runner_exit_callbacks) if not suppressed else ()
+        if suppressed:
+            return
+
+        try:
+            from app.core.state import video_tasks, check_video_task_ids
+            for task_id, task in list(video_tasks.items()):
+                if not isinstance(task, dict):
+                    continue
+                if task.get("params", {}).get("profile_id") != profile_id:
+                    continue
+                if task.get("status") not in ("running", "pending"):
+                    continue
+                task["force_stop"] = True
+                task["status"] = "cancelled"
+                task["message"] = "Đã dừng vì Chrome của profile đã đóng"
+                check_video_task_ids.discard(task_id)
+        except Exception as exc:
+            print(f"Không dừng được tác vụ nền của profile {profile_id}: {exc}", flush=True)
+
+        try:
+            from app.services.vpn_ip import release_vpn_ip
+            release_vpn_ip(profile_id)
+        except Exception:
+            pass
+
+        for callback in callbacks:
+            try:
+                callback(profile_id, proc)
+            except Exception as exc:
+                print(f"Runner-exit callback lỗi cho profile {profile_id}: {exc}", flush=True)
+
 
 def profile_lock(profile_id):
     with running_lock:
@@ -171,7 +234,7 @@ def get_chromium_runner_simple(profile_id, profile_name, user_data_dir, proxy_di
     lines.append(f"    engine = '{engine}'")
     lines.append("    if engine == 'cloakbrowser':")
     lines.append("        from cloakbrowser import launch_persistent_context")
-    lines.append("    elif engine in ('chrome', 'aliasmode'):")
+    lines.append("    elif engine in ('chrome', 'aliasmode', 'playwright', 'brave'):")
     lines.append("        from playwright.sync_api import sync_playwright")
     lines.append("        playwright = sync_playwright().start()")
     lines.append("        launch_persistent_context = playwright.chromium.launch_persistent_context")
@@ -298,15 +361,18 @@ def get_chromium_runner_simple(profile_id, profile_name, user_data_dir, proxy_di
 
     log("Launching browser...")
     exts = launch_args.get("extension_paths", [])
-    if exts and engine in ("chrome", "aliasmode"):
+    if exts and engine in ("chrome", "aliasmode", "playwright", "brave"):
         launch_args.pop("extension_paths", None)
         launch_args.setdefault("args", []).extend(["--disable-extensions-except=" + ",".join(exts), "--load-extension=" + ",".join(exts)])
 
-    if engine in ("chrome", "aliasmode"):
+    if engine in ("chrome", "aliasmode", "playwright", "brave"):
         launch_args["ignore_default_args"] = ["--disable-extensions", "--enable-automation", "--enable-unsafe-swiftshader"]
         if engine == "aliasmode":
             from app.aliasmode import ensure_binary
             chrome_136 = ensure_binary()
+        elif engine in ("playwright", "brave"):
+            from app.standard_browsers import executable
+            chrome_136 = executable(playwright.chromium, engine)
         else:
             chrome_136 = Path(project_root) / "data" / "browser_bins" / "chrome-136" / "chrome-win64" / "chrome.exe"
         if not chrome_136.is_file():
@@ -317,7 +383,7 @@ def get_chromium_runner_simple(profile_id, profile_name, user_data_dir, proxy_di
             "--disable-features=DisableLoadExtensionCommandLineSwitch",
             "--enable-features=ExtensionManifestV2",
         ])
-        if engine == "chrome":
+        if engine in ("chrome", "playwright", "brave"):
             launch_args["args"] = [arg for arg in launch_args["args"] if not arg.startswith("--fingerprint")]
         log(f"Engine=chrome {chrome_136}; extension command line enabled")
     else:
@@ -645,8 +711,8 @@ def prepare_chrome_136_profile(source_dir: str) -> str:
 
 def profile_runtime_dir(profile, engine, *, prepare=True):
     source = Path(profile.user_data_dir)
-    if engine == "aliasmode":
-        target = source.with_name(f"aliasmode_{profile.id}")
+    if engine == "aliasmode" or engine in STANDARD_ENGINES:
+        target = source.with_name(f"{engine}_{profile.id}")
         if prepare:
             target.mkdir(parents=True, exist_ok=True)
         return str(target)
@@ -655,6 +721,19 @@ def profile_runtime_dir(profile, engine, *, prepare=True):
             return prepare_chrome_136_profile(profile.user_data_dir)
         return str(source.with_name(f"chrome136_{source.name.removeprefix('profile_')}"))
     return profile.user_data_dir
+
+
+def last_profile_engine(profile):
+    """Find the latest observed browser without creating or modifying a profile."""
+    if not profile.user_data_dir:
+        return None
+    candidates = []
+    for engine in BROWSER_LABELS:
+        runtime = Path(profile_runtime_dir(profile, engine, prepare=False))
+        opened_at = browser_last_opened(runtime)
+        if opened_at:
+            candidates.append((opened_at, engine))
+    return max(candidates)[1] if candidates else None
 
 def profile_debug_ports(runtime_dir):
     """Read the current DevTools port and the app's saved fallback, in that order."""
@@ -714,9 +793,9 @@ def _launch_profile(profile, req=None):
             return {"status": "error", "message": "Proxy đã lưu không hợp lệ. Hãy sửa proxy trên thẻ."}
         if config.password and not config.username:
             return {"status": "error", "message": "Proxy có mật khẩu nhưng thiếu tên đăng nhập."}
-        if engine not in ("chrome", "cloakbrowser", "aliasmode"):
+        if engine not in ("chrome", "cloakbrowser", "aliasmode", *STANDARD_ENGINES):
             return {"status": "error", "message": "Hãy chọn Chrome hoặc CloakBrowser để dùng proxy của profile."}
-        if engine in ("chrome", "aliasmode") and config.type.startswith("socks") and (config.username or config.password):
+        if engine in ("chrome", "aliasmode", *STANDARD_ENGINES) and config.type.startswith("socks") and (config.username or config.password):
             return {"status": "error", "message": "Chrome không hỗ trợ proxy SOCKS có tên đăng nhập hoặc mật khẩu."}
         proxy_dict = get_proxy_dict(config)
     else:
@@ -725,9 +804,10 @@ def _launch_profile(profile, req=None):
     if engine == "chrome":
         ensure_chrome_extension_binary()
         user_data_dir = prepare_chrome_136_profile(user_data_dir)
-    elif engine == "aliasmode":
-        from .aliasmode import ensure_binary
-        ensure_binary()
+    elif engine == "aliasmode" or engine in STANDARD_ENGINES:
+        if engine == "aliasmode":
+            from .aliasmode import ensure_binary
+            ensure_binary()
         user_data_dir = profile_runtime_dir(profile, engine)
         imported = Path(profile.user_data_dir) / "imported_cookies.json"
         if imported.is_file():
@@ -820,7 +900,7 @@ def _launch_profile(profile, req=None):
 
     cmd = [sys.executable, str(tmp_script)]
     return _start_runner(profile, req, engine, user_data_dir, cmd, desired_network_mode, saved_proxy,
-                         proxy_dict, engine in ("cloakbrowser", "chrome", "aliasmode") and bool(enable_ext and profile_extensions.strip()))
+                         proxy_dict, engine in ("cloakbrowser", "chrome", "aliasmode", *STANDARD_ENGINES) and bool(enable_ext and profile_extensions.strip()))
 
 
 def _start_runner(profile, req, engine, user_data_dir, cmd, desired_network_mode, saved_proxy, proxy_dict, extension_compatible):
@@ -829,6 +909,15 @@ def _start_runner(profile, req, engine, user_data_dir, cmd, desired_network_mode
         log_file_handle = open(log_file, "w", encoding="utf-8", errors="ignore")
         try:
             runner_env = {**os.environ, "HIGGSFIELD_PROFILE_PROXY": json.dumps(proxy_dict)} if saved_proxy else None
+            if engine in STANDARD_ENGINES:
+                runner_env = {
+                    **os.environ,
+                    "HIGGSFIELD_PROFILE_PROXY": json.dumps(proxy_dict),
+                    "HIGGSFIELD_STARTUP": json.dumps({
+                        "urls": getattr(req, "startup_urls", None),
+                        "mode": getattr(req, "startup_mode", None),
+                    }),
+                }
             proc = subprocess.Popen(cmd, stdout=log_file_handle, stderr=subprocess.STDOUT,
                                     creationflags=0x08000000, cwd=str(BASE_DIR), env=runner_env)
         finally:
@@ -865,7 +954,14 @@ def _start_runner(profile, req, engine, user_data_dir, cmd, desired_network_mode
             proc.saved_proxy = saved_proxy.model_dump() if saved_proxy else None
             proc.launch_request = req.model_copy() if req is not None else None
             running_browsers[profile.id] = proc
+            _latest_runners[profile.id] = proc
         record_browser_open(user_data_dir)
+        threading.Thread(
+            target=_watch_runner_exit,
+            args=(profile.id, proc),
+            name=f"profile-runner-watch-{profile.id}",
+            daemon=True,
+        ).start()
         return {
             "status": "launched",
             "pid": proc.pid,
@@ -887,11 +983,10 @@ def ensure_profile_network_mode(profile, generate_ip=False, engine="chrome", *, 
     with running_lock:
         proc = running_browsers.get(profile.id)
         active_engine = getattr(getattr(proc, "launch_request", None), "engine", engine)
-        if keep_other_engine and active_engine != engine:
-            return
+        if active_engine != engine and proc is not None and proc.poll() is None:
+            raise RuntimeError("Đóng cửa sổ của profile trước khi đổi trình duyệt.")
         restart = proc is not None and proc.poll() is None and (
             getattr(proc, "network_mode", None) != desired_mode
-            or (active_engine != engine and "aliasmode" in (active_engine, engine))
             or (saved_proxy and saved_proxy.model_dump() != getattr(proc, "saved_proxy", None))
         )
         previous_request = getattr(proc, "launch_request", None)
@@ -899,10 +994,6 @@ def ensure_profile_network_mode(profile, generate_ip=False, engine="chrome", *, 
         from app.models import LaunchRequest
         request = (previous_request.model_copy(update={"engine": engine, "generate_ip": generate_ip, "auto_login": True})
                    if previous_request is not None else LaunchRequest(engine=engine, generate_ip=generate_ip, enable_ext=True))
-        if active_engine != engine and "aliasmode" in (active_engine, engine):
-            result = close_profile(profile.id, stop_video_tasks=False)
-            if result["status"] not in ("closed", "not_running"):
-                raise RuntimeError(result.get("message", "Không đóng được trình duyệt cũ"))
         result = launch_profile_with_fallback(profile, request)
         if result["status"] not in ("launched", "already_running"):
             raise RuntimeError(result.get("message", "Không mở lại được Chrome để áp dụng cài đặt proxy"))
@@ -910,6 +1001,10 @@ def ensure_profile_network_mode(profile, generate_ip=False, engine="chrome", *, 
 def kill_profile_processes(profile_id: str):
     """Buộc dừng triệt để các tiến trình Chrome hoặc Python runner mồ côi của profile_id."""
     data_dir = BASE_DIR / "data" / "browsers"
+    for engine in STANDARD_ENGINES:
+        root = data_dir / f"{engine}_{profile_id}"
+        if (root / "runner.pid").is_file():
+            (root / "runner.stop").touch()
     possible_dirs = [
         data_dir / f"profile_{profile_id}",
         data_dir / f"chrome136_{profile_id}",
@@ -1034,6 +1129,9 @@ def close_profile(profile_id: str, stop_video_tasks: bool = True):
             kill_profile_processes(profile_id)
             return {"status": "closed"}
         try:
+            if not stop_video_tasks:
+                with _runner_exit_lock:
+                    _suppressed_runner_exit_callbacks.add(proc)
             Path(proc.profile_dir, "runner.stop").touch()
             try:
                 proc.wait(timeout=3)
@@ -1044,7 +1142,11 @@ def close_profile(profile_id: str, stop_video_tasks: bool = True):
                     kill_profile_processes(profile_id)
             with running_lock:
                 running_browsers.pop(profile_id, None)
-            kill_profile_processes(profile_id)
+            if getattr(getattr(proc, "launch_request", None), "engine", None) in STANDARD_ENGINES:
+                for filename in ("cdp_port.txt", "DevToolsActivePort", "runner.stop"):
+                    Path(proc.profile_dir, filename).unlink(missing_ok=True)
+            else:
+                kill_profile_processes(profile_id)
             try:
                 from app.services.vpn_ip import release_vpn_ip
                 release_vpn_ip(profile_id)
@@ -1062,7 +1164,8 @@ def is_running(profile_id: str) -> bool:
         if proc and proc.poll() is None:
             return True
     data_dir = BASE_DIR / "data" / "browsers"
-    for pdir in (data_dir / f"profile_{profile_id}", data_dir / f"chrome136_{profile_id}", data_dir / f"aliasmode_{profile_id}"):
+    for prefix in ("profile", "chrome136", "aliasmode", *STANDARD_ENGINES):
+        pdir = data_dir / f"{prefix}_{profile_id}"
         pid_file = pdir / "runner.pid"
         if pid_file.exists():
             try:

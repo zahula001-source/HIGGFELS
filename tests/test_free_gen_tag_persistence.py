@@ -173,6 +173,10 @@ class FreeGenTagPersistenceTests(unittest.TestCase):
                     self.assertEqual(calls[1].kwargs["timeout_ms"], 15000)
                     self.assertEqual(calls[2].kwargs["timeout_ms"], 4000)
                     self.assertEqual(calls[3].kwargs["timeout_ms"], 15000)
+                    self.assertTrue(all(
+                        call.kwargs["negative_grace_ms"] == profiles_api.FREE_GEN_NEGATIVE_GRACE_MS
+                        and call.kwargs["enable"] is False for call in calls
+                    ))
                     
                     p = pm.get_profile("test-p1")
                     self.assertEqual(p.notes, "free gen 2 720p lite")

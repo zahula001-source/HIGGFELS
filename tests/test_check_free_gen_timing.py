@@ -1,0 +1,205 @@
+"""Check slow Free Gen rendering without accessing a real account."""
+
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from playwright.sync_api import sync_playwright
+
+from app.api import profiles as profiles_api
+from app.services.higgsfield_login import read_free_gens
+
+
+URL = "https://higgsfield.ai/ai/video?model=genjutsu"
+
+
+class FreeGenReadTimingTests(unittest.TestCase):
+    def test_zero_waits_for_count_to_stabilize_without_clicking(self):
+        now = [0.0]
+        page = Mock()
+        page.evaluate.side_effect = [
+            {"count": 0, "disabled": False},
+            {"count": 0, "disabled": False},
+            {"count": 1, "disabled": False},
+        ]
+        page.wait_for_timeout.side_effect = lambda ms: now.__setitem__(0, now[0] + ms / 1000)
+        with patch("time.monotonic", side_effect=lambda: now[0]):
+            result = read_free_gens(page, timeout_ms=8000, enable=False, negative_grace_ms=5000)
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(page.evaluate.call_count, 3)
+        page.locator.assert_not_called()
+
+    def test_persistent_disabled_result_is_returned_after_grace(self):
+        now = [0.0]
+        page = Mock()
+        page.evaluate.return_value = {"count": 0, "disabled": True}
+        page.wait_for_timeout.side_effect = lambda ms: now.__setitem__(0, now[0] + ms / 1000)
+        with patch("time.monotonic", side_effect=lambda: now[0]):
+            result = read_free_gens(page, timeout_ms=8000, enable=False, negative_grace_ms=5000)
+        self.assertTrue(result["disabled"])
+        self.assertGreaterEqual(now[0], 5)
+        self.assertLess(now[0], 8)
+        page.locator.assert_not_called()
+
+    def test_disappearing_negative_is_not_returned_as_current_state(self):
+        now = [0.0]
+        page = Mock()
+        page.evaluate.side_effect = [{"count": 0, "disabled": True}, None, None, None]
+        page.wait_for_timeout.side_effect = lambda ms: now.__setitem__(0, now[0] + ms / 1000)
+        with patch("time.monotonic", side_effect=lambda: now[0]):
+            result = read_free_gens(page, timeout_ms=1000, enable=False, negative_grace_ms=5000)
+        self.assertIsNone(result)
+
+    def test_immediate_check_still_returns_without_waiting(self):
+        page = Mock()
+        page.evaluate.return_value = {"count": 0, "disabled": True}
+        result = read_free_gens(page, immediate=True, enable=False, negative_grace_ms=5000)
+        self.assertEqual(result["count"], 0)
+        page.wait_for_timeout.assert_not_called()
+
+
+class FreeGenSlowPageTests(unittest.TestCase):
+    def check_slow_page(self, *, initial_control):
+        switch_html = '''<div data-generation-free-gens="true">
+          <button role="switch" aria-label="Use free gens" aria-checked="false" aria-disabled="true">Use free gens</button>
+          <span aria-live="polite">0 left</span>
+        </div>'''
+        html = f"""<div id="control">{switch_html if initial_control else ''}</div>
+            <button aria-label="Quality: 720p">Quality</button>
+            <script>
+            setTimeout(() => {{
+                document.querySelector('#control').innerHTML =
+                  '<div data-generation-free-gens="true"><button role="switch" aria-label="Use free gens" aria-checked="false">Use free gens</button><span aria-live="polite">1 left</span></div>';
+            }}, 5500);
+            </script>"""
+        calls = []
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                def handle(route):
+                    calls.append(route.request.url)
+                    route.fulfill(content_type="text/html; charset=utf-8", body=html)
+
+                page.route("https://higgsfield.ai/**", handle)
+                page.goto(URL)
+                manager = Mock()
+                manager.get_profile.return_value = SimpleNamespace(notes="")
+                manager.update_notes.return_value = True
+                with patch.object(profiles_api, "manager", manager), \
+                     patch.object(profiles_api, "has_seedance_free_seconds_offer") as gift:
+                    tag = profiles_api.check_free_gen_full_flow(page, "fixture")
+                self.assertEqual(tag, "free gen 1 720p")
+                self.assertEqual(calls, [URL])
+                manager.update_notes.assert_called_once_with("fixture", "free gen 1 720p")
+                gift.assert_not_called()
+                self.assertEqual(page.get_by_role("switch").get_attribute("aria-checked"), "false")
+            finally:
+                browser.close()
+
+    def test_waits_for_initially_missing_control(self):
+        self.check_slow_page(initial_control=False)
+
+    def test_waits_for_transient_disabled_zero_before_reloading(self):
+        self.check_slow_page(initial_control=True)
+
+    def test_signup_confirms_after_second_reload_on_slow_page(self):
+        visits = []
+        negative = '<div data-generation-free-gens="true"><button role="switch" aria-label="Use free gens" aria-checked="false" aria-disabled="true">Use free gens</button><span aria-live="polite">0 left</span></div>'
+        positive = '<div data-generation-free-gens="true"><button role="switch" aria-label="Use free gens" aria-checked="false">Use free gens</button><span aria-live="polite">1 left</span></div>'
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                def handle(route):
+                    visits.append(route.request.url)
+                    control = negative if len(visits) < 3 else ""
+                    script = "" if len(visits) < 3 else f"setTimeout(() => {{ document.querySelector('#control').innerHTML = {positive!r}; }}, 150);"
+                    route.fulfill(content_type="text/html; charset=utf-8", body=f'<div id="control">{control}</div><button aria-label="Quality: 720p">Quality</button><script>{script}</script>')
+                page.route("https://higgsfield.ai/**", handle)
+                page.goto(URL)
+                manager = Mock()
+                manager.get_profile.return_value = SimpleNamespace(notes="")
+                manager.update_notes.return_value = True
+                with patch.object(profiles_api, "manager", manager):
+                    tag = profiles_api.check_free_gen_full_flow(
+                        page, "fixture", timeout_ms=1000, fast_first_step_ms=1000,
+                        confirm_reload=True, page_settle_ms=20, negative_grace_ms=100,
+                    )
+                self.assertEqual(tag, "free gen 1 720p")
+                self.assertEqual(visits, [URL, URL, URL])
+                self.assertEqual(page.get_by_role("switch").get_attribute("aria-checked"), "false")
+                manager.update_notes.assert_called_once_with("fixture", "free gen 1 720p")
+            finally:
+                browser.close()
+
+
+class SignupFreeGenConfirmationTests(unittest.TestCase):
+    def run_check(self, results, *, saved="ghi chú", offer=False):
+        page = Mock(url=URL)
+        manager = Mock()
+        manager.get_profile.return_value = SimpleNamespace(notes=saved)
+        manager.update_notes.return_value = True
+        settings = {
+            "confirm_reload": True,
+            "fast_first_step_ms": profiles_api.FREE_GEN_AUTO_FIRST_WAIT_MS,
+            "timeout_ms": profiles_api.FREE_GEN_AUTO_RETRY_WAIT_MS,
+            "page_settle_ms": profiles_api.FREE_GEN_AUTO_SETTLE_MS,
+            "negative_grace_ms": profiles_api.FREE_GEN_AUTO_NEGATIVE_GRACE_MS,
+        }
+        with patch.object(profiles_api, "manager", manager), \
+             patch.object(profiles_api, "navigate_higgsfield"), \
+             patch.object(profiles_api, "read_free_gens", side_effect=results) as read, \
+             patch.object(profiles_api, "has_seedance_free_seconds_offer", return_value=offer) as gift:
+            tag = profiles_api.check_free_gen_full_flow(page, "fixture", **settings)
+        return tag, page, manager, read, gift
+
+    def test_reloads_even_when_initial_result_is_positive(self):
+        results = [{"count": 1, "quality": "720p"}, {"count": 2, "quality": "720p"}]
+        tag, page, manager, read, gift = self.run_check(results)
+        self.assertEqual(tag, "free gen 2 720p")
+        page.reload.assert_called_once_with(wait_until="domcontentloaded", timeout=30000)
+        self.assertEqual([c.kwargs["timeout_ms"] for c in read.call_args_list], [12000, 25000])
+        self.assertTrue(all(c.kwargs["negative_grace_ms"] == 8000 and c.kwargs["enable"] is False
+                            for c in read.call_args_list))
+        self.assertEqual(page.wait_for_timeout.call_args_list, [unittest.mock.call(3500)] * 2)
+        manager.update_notes.assert_called_once_with("fixture", "free gen 2 720p")
+        gift.assert_not_called()
+
+    def test_reloads_twice_when_result_is_still_negative(self):
+        results = [{"count": 0}, {"count": 0}, {"count": 1, "quality": "720p"}]
+        tag, page, manager, read, _ = self.run_check(results)
+        self.assertEqual(tag, "free gen 1 720p")
+        self.assertEqual(page.reload.call_count, 2)
+        self.assertEqual(read.call_count, 3)
+        manager.update_notes.assert_called_once_with("fixture", "free gen 1 720p")
+
+    def test_incomplete_read_preserves_existing_note(self):
+        tag, page, manager, read, gift = self.run_check([None] * 6, saved="free gen 3 720p")
+        self.assertIsNone(tag)
+        self.assertEqual(page.reload.call_count, 4)
+        self.assertEqual(read.call_count, 6)
+        manager.update_notes.assert_not_called()
+        gift.assert_not_called()
+
+    def test_persistent_negative_can_still_set_no_free(self):
+        tag, page, manager, read, gift = self.run_check([{"count": 0}] * 6)
+        self.assertEqual(tag, "không free")
+        self.assertEqual(page.reload.call_count, 4)
+        self.assertEqual(read.call_count, 6)
+        manager.update_notes.assert_called_once_with("fixture", "không free")
+        gift.assert_called_once()
+
+    def test_reload_failure_does_not_write_a_result(self):
+        page = Mock(url=URL)
+        page.reload.side_effect = RuntimeError("Không tải lại được")
+        manager = Mock()
+        manager.get_profile.return_value = SimpleNamespace(notes="free gen 2 720p")
+        with patch.object(profiles_api, "manager", manager), \
+             patch.object(profiles_api, "read_free_gens", return_value={"count": 1, "quality": "720p"}):
+            self.assertIsNone(profiles_api.check_free_gen_full_flow(page, "fixture", confirm_reload=True))
+        manager.update_notes.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

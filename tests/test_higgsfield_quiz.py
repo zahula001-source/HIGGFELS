@@ -159,6 +159,83 @@ class QuizTests(unittest.TestCase):
                 self.assertTrue(handle_quiz_step(self.page, {}, self.logs.append))
                 self.assertEqual(self.page.evaluate('window.personalClicks'), 1)
 
+    def test_create_with_higgsfield_selects_personal_once_and_continues(self):
+        for tag in ('button type="button"', 'div role="button" tabindex="0"', 'div class="cursor-pointer"'):
+            with self.subTest(tag=tag):
+                closing = tag.split()[0]
+                choices = ("Promote a business or product", "Grow my audience", "Create films & stories",
+                           "Teach or explain something", "Create for personal use", "Explore what AI can do")
+                rows = ''.join(f'<{tag} data-answer aria-pressed="false">{choice}'
+                               f'<span role="checkbox" aria-checked="false"></span></{closing}>' for choice in choices)
+                self.page.set_content('''<h1>Personalizing Experience</h1><main><div>1 of 3</div>
+                    <h1>What do you want<br>to create with Higgsfield?</h1>''' + rows + '''
+                    <button data-next disabled>Continue</button></main><script>
+                    window.answerClicks=0;window.nextClicks=0;window.chosen='';
+                    document.querySelectorAll('[data-answer]').forEach(row => row.onclick=() => {
+                        window.answerClicks++;window.chosen=row.innerText.trim();
+                        row.setAttribute('aria-pressed', 'true');
+                        row.querySelector('[role=checkbox]').setAttribute('aria-checked', 'true');
+                        setTimeout(() => document.querySelector('[data-next]').disabled=false, 1100);
+                    });
+                    document.querySelector('[data-next]').onclick=() => {
+                        window.nextClicks++;
+                        document.querySelector('main h1').textContent='Next question';
+                    };
+                    </script>''')
+                state = {}
+                self.assertTrue(handle_quiz_step(self.page, state, self.logs.append))
+                self.assertTrue(handle_quiz_step(self.page, state, self.logs.append))
+                self.assertEqual(self.page.evaluate('window.answerClicks'), 1)
+                self.assertEqual(self.page.evaluate('window.chosen'), 'Create for personal use')
+                self.page.wait_for_timeout(1200)
+                self.assertTrue(handle_quiz_step(self.page, state, self.logs.append))
+                self.assertEqual(self.page.evaluate('window.nextClicks'), 1)
+                self.assertEqual(self.page.evaluate('window.answerClicks'), 1)
+
+    def test_create_with_higgsfield_supports_auto_advance(self):
+        self.page.set_content('''<main><h1>What do you want to create with Higgsfield?</h1>
+            <button data-answer>Explore what AI can do</button></main><script>
+            window.answerClicks=0;
+            document.querySelector('[data-answer]').onclick=() => {
+                window.answerClicks++;
+                document.querySelector('h1').textContent='Next question';
+            };
+            </script>''')
+        self.assertTrue(handle_quiz_step(self.page, {}, self.logs.append))
+        self.assertEqual(self.page.evaluate('window.answerClicks'), 1)
+        self.assertEqual(self.page.locator('h1').inner_text(), 'Next question')
+
+    def test_create_with_plain_rows_selects_before_already_enabled_continue(self):
+        choices = ("Promote a business or product", "Grow my audience", "Create films & stories",
+                   "Teach or explain something", "Create for personal use", "Explore what AI can do")
+        rows = ''.join(f'<div class="plain-row"><span>{choice}</span>'
+                       '<div role="checkbox" aria-checked="false"></div></div>' for choice in choices)
+        self.page.set_content('''<style>.plain-row {height:45px;padding:10px}</style>
+            <main><h1>What do you want<br>to create with Higgsfield?</h1>''' + rows + '''
+            <button data-next>Continue</button></main><script>
+            window.chosen='';window.answerClicks=0;window.nextClicks=0;
+            document.querySelectorAll('.plain-row').forEach(row => row.onclick=() => {
+                window.answerClicks++;window.chosen=row.innerText.trim();
+                row.querySelector('[role=checkbox]').setAttribute('aria-checked','true');
+            });
+            document.querySelector('[data-next]').onclick=() => {
+                window.nextClicks++;
+                document.querySelector('h1').textContent='Next question';
+            };
+            </script>''')
+        self.assertTrue(handle_quiz_step(self.page, {}, self.logs.append))
+        self.assertEqual(self.page.evaluate('window.chosen'), 'Create for personal use')
+        self.assertEqual(self.page.evaluate('window.answerClicks'), 1)
+        self.assertEqual(self.page.evaluate('window.nextClicks'), 1)
+
+    def test_create_with_plain_rows_does_not_advance_without_confirmed_selection(self):
+        self.page.set_content('''<main><h1>What do you want to create with Higgsfield?</h1>
+            <div><span>Explore what AI can do</span><div role="checkbox" aria-checked="false"></div></div>
+            <button data-next onclick="window.nextClicks++">Continue</button></main>
+            <script>window.nextClicks=0;</script>''')
+        self.assertFalse(handle_quiz_step(self.page, {}, self.logs.append))
+        self.assertEqual(self.page.evaluate('window.nextClicks'), 0)
+
     def test_radio_selection_waits_for_continue_without_toggling(self):
         self.page.set_content('''<section><h1>How do you plan to use Higgsfield?</h1>
             <div class="row">
