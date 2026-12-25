@@ -142,6 +142,123 @@ def human_mouse_move(page: Any, start_x: float, start_y: float, end_x: float, en
             pass
 
 
+def _visible_turnstile_box(element):
+    """Return any visible challenge frame, including the compact SSO widget."""
+    try:
+        if not element or not element.is_visible(timeout=300):
+            return None
+        box = element.bounding_box()
+        # The SSO callback uses a compact 40-60px widget.  Do not apply the
+        # old 100px filter here: it prevents the checkbox from being clicked.
+        if not box or box.get("width", 0) < 10 or box.get("height", 0) < 10:
+            return None
+        return box
+    except Exception:
+        return None
+
+
+def _find_sso_checkbox_in_image(image):
+    """Locate the bordered dark challenge widget within a screenshot."""
+    image = image.convert("L")
+    width, height = image.size
+    pixels = image.load()
+    # Cloudflare's full-page challenge uses a light rectangular border. Require
+    # both horizontal edges, both side edges and the dark checkbox before click.
+    for y in range(height):
+        x = 0
+        while x < width:
+            if pixels[x, y] < 170:
+                x += 1
+                continue
+            left = x
+            while x < width and pixels[x, y] >= 170:
+                x += 1
+            right = x - 1
+            # The compact SSO widget can be clipped by the browser viewport;
+            # its visible border may be only 40-60px wide.  The old 160px
+            # lower bound made that widget invisible to the detector.
+            if not 40 <= right - left <= min(900, width - 1):
+                continue
+            for widget_height in range(35, min(130, height - y)):
+                bottom = y + widget_height
+                if (pixels[left, bottom] < 150 or pixels[right, bottom] < 150
+                        or pixels[(left + right) // 2, bottom] < 150
+                        or pixels[left, y + widget_height // 2] < 150
+                        or pixels[right, y + widget_height // 2] < 150):
+                    continue
+                cx = left + int(widget_height * 0.32)
+                cy = y + widget_height // 2
+                background_x = left + int(widget_height * 0.62)
+                if background_x >= right:
+                    continue
+                if pixels[cx, cy] < 35 and pixels[background_x, cy] >= pixels[cx, cy] + 10:
+                    return cx, cy
+
+    # Fallback for a screenshot cropped around the checkbox itself.  This is
+    # common while Chrome is painting the full-page SSO challenge: the outer
+    # widget is clipped, but the 20-30px dark checkbox remains visible.
+    for y in range(height):
+        x = 0
+        while x < width:
+            if pixels[x, y] < 100:
+                x += 1
+                continue
+            start = x
+            while x < width and pixels[x, y] >= 100:
+                x += 1
+            run = x - start
+            # A clipped outer widget often produces a bright run ending at
+            # the screenshot edge; wait for the actual checkbox border below.
+            if run < 12 or start + run >= width:
+                continue
+            for size in range(16, min(38, width, height) + 1):
+                if start + size > width or y + size > height:
+                    continue
+                mid = size // 2
+                border_points = (
+                    (start + 3, y), (start + mid, y), (start + size - 4, y),
+                    (start + 3, y + size - 1),
+                    (start + mid, y + size - 1),
+                    (start + size - 4, y + size - 1),
+                    (start, y + mid), (start + size - 1, y + mid),
+                )
+                if sum(pixels[px, py] >= 100 for px, py in border_points) < 6:
+                    continue
+                interior = [
+                    pixels[start + ix, y + iy]
+                    for iy in (mid - 1, mid, mid + 1)
+                    for ix in (mid - 1, mid, mid + 1)
+                ]
+                if interior and sum(interior) / len(interior) < 100:
+                    return start + size / 2, y + size / 2
+    return None
+
+
+def click_full_page_sso_checkbox(page: Any) -> bool:
+    """Try the visible full-page checkbox without saving the screenshot."""
+    try:
+        from io import BytesIO
+        from PIL import Image
+        screenshot = page.screenshot(type="png", timeout=3000)
+        image = Image.open(BytesIO(screenshot))
+        point = _find_sso_checkbox_in_image(image)
+        if not point:
+            return False
+        viewport = page.viewport_size or page.evaluate(
+            "() => ({width: window.innerWidth, height: window.innerHeight})"
+        )
+        if not viewport or viewport.get("width", 0) <= 0 or viewport.get("height", 0) <= 0:
+            return False
+        x = point[0] * viewport["width"] / image.width
+        y = point[1] * viewport["height"] / image.height
+        page.mouse.click(x, y, delay=100)
+        print(f"[SSO Verify] Clicked visible checkbox at ({round(x)}, {round(y)}).")
+        return True
+    except Exception as error:
+        print(f"[SSO Verify] Visual detection: {type(error).__name__}")
+        return False
+
+
 def solve_cloudflare_turnstile(page: Any, timeout_sec: int = 15) -> bool:
     """Detect and complete Cloudflare Turnstile verification using natural human cursor trajectory.
 
@@ -184,7 +301,7 @@ def solve_cloudflare_turnstile(page: Any, timeout_sec: int = 15) -> bool:
                     target_frame = f
                     try:
                         el = f.frame_element()
-                        if el and getattr(el, "is_visible", lambda timeout=0: True)():
+                        if _visible_turnstile_box(el):
                             turnstile_iframe = el
                             break
                     except Exception:
@@ -202,7 +319,7 @@ def solve_cloudflare_turnstile(page: Any, timeout_sec: int = 15) -> bool:
             ]:
                 try:
                     loc = page.locator(sel)
-                    if loc.count() > 0 and loc.first.is_visible(timeout=300):
+                    if loc.count() > 0 and _visible_turnstile_box(loc.first):
                         turnstile_iframe = loc.first
                         break
                 except Exception:
@@ -249,7 +366,8 @@ def solve_cloudflare_turnstile(page: Any, timeout_sec: int = 15) -> bool:
             continue
 
         # Checkbox chuan cua Turnstile nam o goc trai widget (x + 28..36px, y + height / 2)
-        target_x = box["x"] + random.uniform(28, 36)
+        target_offset = min(random.uniform(28, 36), max(2, box.get("width", 0) - 2))
+        target_x = box["x"] + target_offset
         target_y = box["y"] + (box["height"] / 2.0) + random.uniform(-3, 3)
 
         # Tranh click lai qua nhanh neu vua bam

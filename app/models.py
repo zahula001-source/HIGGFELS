@@ -38,6 +38,7 @@ class ProfileCreate(BaseModel):
     proxy: Optional[ProxyConfig] = None
     notes: Optional[str] = None
     fingerprint_preset: bool = True  # use real device presets
+    ms_account: Optional[str] = None  # optional email|password|... for quick import
 
 class Profile(BaseModel):
     id: str

@@ -96,6 +96,90 @@ def start_higgsfield_microsoft_fallback(page):
         return 'started' if is_microsoft_login_page(page) else 'error'
 
 
+def restart_higgsfield_login(page, context, timeout_ms=10000, log=print):
+    """Open the visible login UI and follow its Microsoft tab without reloading it."""
+    import time
+    from urllib.parse import urlsplit
+
+    initial_pages = set(context.pages)
+    current = page
+    clicked_entry = False
+    clicked_microsoft = False
+    deadline = time.monotonic() + timeout_ms / 1000
+    while time.monotonic() < deadline:
+        for candidate in reversed(context.pages):
+            if candidate is not current and candidate in initial_pages:
+                continue
+            try:
+                if candidate.is_closed():
+                    continue
+                parsed = urlsplit(candidate.url)
+                if is_microsoft_login_page(candidate) or (
+                    parsed.scheme == 'https' and parsed.hostname == 'higgsfield.ai'
+                    and (parsed.path == '/quiz' or parsed.path.startswith('/auth/sso-callback'))
+                ):
+                    candidate.bring_to_front()
+                    return candidate, 'navigated'
+                if candidate is not current and parsed.scheme == 'https' and parsed.hostname == 'higgsfield.ai' and (
+                    parsed.path.startswith('/auth/') or has_higgsfield_login_dialog(candidate)
+                ):
+                    current = candidate
+                    current.bring_to_front()
+            except Exception:
+                continue
+
+        try:
+            if current.is_closed():
+                return current, 'closed'
+            parsed = urlsplit(current.url)
+            if parsed.scheme != 'https' or parsed.hostname != 'higgsfield.ai':
+                current.wait_for_timeout(250)
+                continue
+            if video_login_state(current, include_lite=True) is True:
+                return current, 'authenticated'
+
+            provider = current.locator('button:has-text("Continue with Microsoft"):visible').first
+            provider_visible = provider.is_visible(timeout=300)
+            panel_visible = provider_visible or has_higgsfield_login_dialog(current)
+            if panel_visible and not clicked_microsoft:
+                consent = current.locator('label:has(input[type="checkbox"]):has-text("I agree to the Terms of Use")').first
+                if consent.count() and consent.is_visible(timeout=300):
+                    checkbox = consent.locator('input[type="checkbox"]').first
+                    if not checkbox.is_checked():
+                        consent.click(timeout=2500, force=True)
+                    if not checkbox.is_checked():
+                        return current, 'waiting'
+                if provider_visible:
+                    provider.click(timeout=3000, force=True)
+                    clicked_microsoft = True
+                    log("Đã bấm Continue with Microsoft; đang chờ trang đăng nhập.")
+                elif start_higgsfield_microsoft_fallback(current) == 'started':
+                    log("Đã mở đăng nhập Microsoft bằng phiên hiện tại.")
+                    return current, 'navigated'
+            elif not panel_visible and not clicked_entry and not clicked_microsoft:
+                for selector in (
+                    'button.hfnav-auth-login:visible',
+                    ':is(header, nav, .hfnav-actions-group) button:visible:text-is("Log in")',
+                    ':is(header, nav, .hfnav-actions-group) button:visible:text-is("Login")',
+                    ':is(header, nav, .hfnav-actions-group) button:visible:text-is("Sign in")',
+                    'button.hfnav-auth-signup:visible', VIDEO_GET_STARTED,
+                ):
+                    button = current.locator(selector).first
+                    if not button.is_visible(timeout=200):
+                        continue
+                    button.click(timeout=3000, force=True)
+                    clicked_entry = True
+                    log("Đã bấm Login/Sign up; đang chờ bảng đăng nhập.")
+                    break
+        except Exception as error:
+            log(f"Đang chờ giao diện đăng nhập: {type(error).__name__}")
+        try:
+            current.wait_for_timeout(250)
+        except Exception:
+            return current, 'closed'
+    return current, 'waiting'
+
+
 def has_seedance_free_seconds_offer(page, timeout_ms=4000):
     """Open Special offers on Genjutsu and read the available 60-second offer."""
     from urllib.parse import parse_qs, urlsplit

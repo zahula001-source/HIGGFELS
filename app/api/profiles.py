@@ -53,6 +53,7 @@ from app.services.higgsfield_login import (
     VIDEO_GET_STARTED,
     has_higgsfield_login_dialog,
     start_higgsfield_microsoft_fallback,
+    restart_higgsfield_login,
     has_seedance_free_seconds_offer,
     video_login_state,
     wait_video_login_state,
@@ -66,12 +67,176 @@ from app.services.browser_navigation import navigate_higgsfield
 router = APIRouter()
 
 
+def _is_higgsfield_sso_callback(url: str) -> bool:
+    from urllib.parse import urlsplit
+
+    try:
+        parsed = urlsplit(url)
+        return (parsed.scheme == "https" and parsed.hostname == "higgsfield.ai"
+                and parsed.path.rstrip("/") == "/auth/sso-callback")
+    except (TypeError, ValueError):
+        return False
+
+
+def _sso_verification_diagnostics(page, context):
+    """Collect counts only; never print page content, query strings or tokens."""
+    result = {"tabs": None, "current_tab": None, "callback_tabs": 0,
+              "frames": None, "cf_frames": 0, "visible_cf_frames": 0,
+              "frame_errors": 0, "cf_iframes": None, "challenge_stage": None,
+              "visibility": "unknown"}
+    try:
+        pages = context.pages
+        result["tabs"] = len(pages)
+        result["current_tab"] = next((i + 1 for i, item in enumerate(pages) if item is page), None)
+        for item in pages:
+            try:
+                if not item.is_closed() and _is_higgsfield_sso_callback(item.url):
+                    result["callback_tabs"] += 1
+            except Exception:
+                pass
+    except Exception:
+        pass
+    try:
+        frames = page.frames
+        result["frames"] = len(frames)
+        for frame in frames:
+            frame_url = (getattr(frame, "url", "") or "").lower()
+            if "challenges.cloudflare.com" in frame_url or "turnstile" in frame_url:
+                result["cf_frames"] += 1
+                try:
+                    if frame.frame_element().is_visible(timeout=300):
+                        result["visible_cf_frames"] += 1
+                except Exception:
+                    result["frame_errors"] += 1
+    except Exception:
+        pass
+    for key, selector in (("cf_iframes", 'iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"], iframe[title*="Cloudflare"]'),
+                          ("challenge_stage", '#challenge-stage')):
+        try:
+            result[key] = page.locator(selector).count()
+        except Exception:
+            pass
+    try:
+        visibility = page.evaluate("() => document.visibilityState")
+        if visibility in ("visible", "hidden", "prerender"):
+            result["visibility"] = visibility
+    except Exception:
+        pass
+    return result
+
+
+def _has_visible_turnstile_frame(page) -> bool:
+    """Find challenge frames even when their iframe is inside a shadow root."""
+    try:
+        for frame in page.frames:
+            frame_url = (getattr(frame, 'url', '') or '').lower()
+            if 'challenges.cloudflare.com' not in frame_url and 'turnstile' not in frame_url:
+                continue
+            try:
+                if frame.frame_element().is_visible(timeout=300):
+                    return True
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return False
+
+
+def _new_sso_callback_page(page, context, known_pages):
+    """Follow the visible callback tab, or a newly opened callback tab."""
+    try:
+        pages = context.pages
+        on_callback = _is_higgsfield_sso_callback(page.url)
+        on_microsoft = _is_microsoft_auth_url(page.url)
+        try:
+            current_visibility = page.evaluate("() => document.visibilityState")
+        except Exception:
+            current_visibility = None
+        # A Microsoft redirect may navigate an already-existing callback tab.
+        # If Microsoft is in the background, follow the visible callback even
+        # if it was present before the watchdog started.
+        if on_callback or (on_microsoft and current_visibility == "hidden"):
+            for candidate in pages:
+                try:
+                    if (not candidate.is_closed()
+                            and _is_higgsfield_sso_callback(candidate.url)
+                            and candidate.evaluate("() => document.visibilityState") == "visible"):
+                        return candidate
+                except Exception:
+                    continue
+            if on_callback:
+                return page
+        for candidate in reversed(pages):
+            if candidate is page or candidate in known_pages or candidate.is_closed():
+                continue
+            if _is_higgsfield_sso_callback(candidate.url):
+                return candidate
+    except Exception:
+        pass
+    return page
+
+
+def _has_visible_clerk_verification(page) -> bool:
+    """Detect the visible Clerk widget before examining its nested iframe."""
+    try:
+        wrapper = page.locator('#clerk-captcha').first
+        if not wrapper.count() or not wrapper.is_visible(timeout=300):
+            return False
+        box = wrapper.bounding_box()
+        return bool(box and box.get('width', 0) > 0 and box.get('height', 0) > 0)
+    except Exception:
+        return False
+
+
+def _handle_login_verification(page) -> bool:
+    """Handle a visible verification while the sign-in UI is still loading."""
+    try:
+        wrapper = page.locator('#clerk-captcha').first
+        if wrapper.count() and wrapper.is_visible(timeout=300):
+            box = wrapper.bounding_box()
+            if box and box.get('width', 0) > 0 and box.get('height', 0) > 0:
+                # Keep the original 45px offset for the normal widget, but
+                # keep the click inside the compact callback frame as well.
+                offset_x = min(45, max(8, box['width'] * 0.2))
+                page.mouse.move(box['x'] + offset_x, box['y'] + box['height'] / 2)
+                page.wait_for_timeout(300)
+                page.mouse.down()
+                page.wait_for_timeout(150)
+                page.mouse.up()
+                page.wait_for_timeout(1500)
+                return True
+        frames = page.locator(
+            'iframe[src*="challenges.cloudflare.com"], '
+            'iframe[src*="turnstile"], iframe[title*="Cloudflare"]'
+        )
+        for index in range(frames.count()):
+            if frames.nth(index).is_visible(timeout=300):
+                from app.services.stealth import solve_cloudflare_turnstile
+                if solve_cloudflare_turnstile(page, timeout_sec=10):
+                    return True
+        if _is_higgsfield_sso_callback(page.url):
+            from app.services.stealth import click_full_page_sso_checkbox
+            return click_full_page_sso_checkbox(page)
+    except Exception as error:
+        print(f"Login verification check: {type(error).__name__}")
+    return False
+
+
 def _normalize_account_email(raw) -> str:
     """Extract a comparable email from ms_account/email fields."""
+    import re
+
     if isinstance(raw, dict):
         raw = raw.get("email") or raw.get("ms_email") or ""
     value = str(raw or "").strip().split("|", 1)[0].strip().lower()
-    return value if "@" in value else ""
+    return value if re.fullmatch(r"[^\s@|]+@[^\s@|]+", value) else ""
+
+
+def _profile_name_email(name: str) -> str:
+    import re
+
+    match = re.search(r'[\w.+-]+@[\w.-]+\.\w+', name or '')
+    return match.group(0).lower() if match else ''
 
 
 def _is_microsoft_security_key_challenge(url: str) -> bool:
@@ -354,14 +519,23 @@ def _profile_account_emails(exclude_profile_id: str | None = None) -> set[str]:
     for profile in manager.list_profiles():
         if exclude_profile_id and profile.id == exclude_profile_id:
             continue
-        account_file = Path(profile.user_data_dir) / "ms_account.txt"
-        try:
-            if account_file.exists():
-                email = _normalize_account_email(account_file.read_text(encoding="utf-8"))
-                if email:
-                    emails.add(email)
-        except Exception:
-            continue
+        profile_emails = set()
+        for account_file in (
+            Path(profile.user_data_dir) / "ms_account.txt",
+            BASE_DIR / "data" / "browsers" / f"chrome136_{profile.id}" / "ms_account.txt",
+        ):
+            try:
+                if account_file.exists():
+                    email = _normalize_account_email(account_file.read_text(encoding="utf-8"))
+                    if email:
+                        profile_emails.add(email)
+            except OSError:
+                continue
+        if not profile_emails:
+            email = _profile_name_email(profile.name)
+            if email:
+                profile_emails.add(email)
+        emails.update(profile_emails)
     return emails
 
 @router.get("/api/profiles")
@@ -455,14 +629,30 @@ def create_profile(data: ProfileCreate):
                     max_id = num
         name = f"tk {max_id + 1}"
         
-    profile = manager.create_profile(
-        name=name,
-        os=data.os,
-        browser=data.browser,
-        proxy=data.proxy,
-        notes=data.notes,
-        fingerprint_preset=data.fingerprint_preset
-    )
+    raw = (data.ms_account or '').strip()
+    if raw and ('\n' in raw or '\r' in raw or len(raw.split('|')) < 2):
+        raise HTTPException(400, "Sai định dạng. Cần một dòng email|password hoặc email|password|token|guid")
+    account_email = _normalize_account_email(raw) if raw else _profile_name_email(name)
+    if raw and not account_email:
+        raise HTTPException(400, "Email tài khoản không hợp lệ")
+    # Serialize the duplicate check with creation and saving the account.
+    with manager._lock:
+        if account_email and account_email in _profile_account_emails():
+            raise HTTPException(409, "Tài khoản này đã có trong một profile khác; đã bỏ qua.")
+        profile = manager.create_profile(
+            name=name,
+            os=data.os,
+            browser=data.browser,
+            proxy=data.proxy,
+            notes=data.notes,
+            fingerprint_preset=data.fingerprint_preset
+        )
+        if raw:
+            try:
+                (Path(profile.user_data_dir) / 'ms_account.txt').write_text(raw, encoding='utf-8')
+            except OSError:
+                manager.delete_profile(profile.id)
+                raise HTTPException(500, "Không lưu được tài khoản; không tạo profile.")
     return profile.model_dump()
 
 @router.put("/api/profiles/{profile_id}/proxy")
@@ -791,78 +981,86 @@ def import_bundle(payload: dict = Body(...)):
     created = []
     errors = []
     skipped = []
-    existing_emails = _profile_account_emails()
-    for entry in bundle:
-        try:
-            name = entry.get("name", "Profile")
-            account_raw = (
-                entry.get("ms_account")
-                or entry.get("email")
-                or entry.get("ms_email")
-                or ""
-            )
-            account_email = _normalize_account_email(account_raw)
-            if account_email and account_email in existing_emails:
-                skipped.append({
-                    "name": name,
-                    "email": account_email,
-                    "reason": "Email đã tồn tại, bỏ qua để tránh trùng thẻ",
-                })
-                continue
+    with manager._lock:
+        existing_emails = _profile_account_emails()
+        for entry in bundle:
+            try:
+                name = entry.get("name", "Profile")
+                account_raw = (
+                    entry.get("ms_account")
+                    or entry.get("email")
+                    or entry.get("ms_email")
+                    or name
+                )
+                account_email = _normalize_account_email(account_raw) or _profile_name_email(name)
+                if account_email and account_email in existing_emails:
+                    skipped.append({
+                        "name": name,
+                        "email": account_email,
+                        "reason": "Email đã tồn tại, bỏ qua để tránh trùng thẻ",
+                    })
+                    continue
 
-            from app.models import ProfileCreate
+                from app.models import ProfileCreate
             
-            pc = ProfileCreate(
-                name=name,
-                os=entry.get("os", "windows"),
-                browser="chromium",
-                proxy=entry.get("proxy"),
-                # Profile nhập cookie chỉ ở trạng thái chờ kiểm tra; không kế
-                # thừa nhãn Free Gen/720p của profile nguồn trong bundle.
-                notes="đã nhập cookie - chưa check",
-                fingerprint_preset=True
-            )
-            new_p = manager.create_profile(
-                name=pc.name,
-                os=pc.os,
-                browser=pc.browser,
-                proxy=pc.proxy,
-                notes=pc.notes,
-                fingerprint_preset=pc.fingerprint_preset
-            )
+                pc = ProfileCreate(
+                    name=name,
+                    os=entry.get("os", "windows"),
+                    browser="chromium",
+                    proxy=entry.get("proxy"),
+                    # Profile nhập cookie chỉ ở trạng thái chờ kiểm tra; không kế
+                    # thừa nhãn Free Gen/720p của profile nguồn trong bundle.
+                    notes="đã nhập cookie - chưa check",
+                    fingerprint_preset=True
+                )
+                new_p = manager.create_profile(
+                    name=pc.name,
+                    os=pc.os,
+                    browser=pc.browser,
+                    proxy=pc.proxy,
+                    notes=pc.notes,
+                    fingerprint_preset=pc.fingerprint_preset
+                )
             
-            # Lưu ms_account.txt vào cả user_data_dir và chrome136 runtime
-            if entry.get("ms_account"):
-                ms_text = entry["ms_account"]
-                for p_target in (Path(new_p.user_data_dir), BASE_DIR / "data" / "browsers" / f"chrome136_{new_p.id}"):
+                # Preserve even an email-only bundle entry for later duplicate checks.
+                ms_text = entry.get("ms_account") or entry.get("email") or entry.get("ms_email")
+                if isinstance(ms_text, dict):
+                    ms_text = ms_text.get("email") or ms_text.get("ms_email") or ""
+                if ms_text:
                     try:
-                        p_target.mkdir(parents=True, exist_ok=True)
-                        (p_target / "ms_account.txt").write_text(ms_text, encoding="utf-8")
+                        (Path(new_p.user_data_dir) / "ms_account.txt").write_text(str(ms_text), encoding="utf-8")
+                    except OSError:
+                        manager.delete_profile(new_p.id)
+                        raise
+                    try:
+                        runtime_dir = BASE_DIR / "data" / "browsers" / f"chrome136_{new_p.id}"
+                        runtime_dir.mkdir(parents=True, exist_ok=True)
+                        (runtime_dir / "ms_account.txt").write_text(str(ms_text), encoding="utf-8")
+                    except OSError:
+                        pass
+
+                # Lưu imported_cookies.json
+                if entry.get("imported_cookies"):
+                    manager.import_cookies(new_p.id, entry["imported_cookies"])
+                    try:
+                        c136_dir = BASE_DIR / "data" / "browsers" / f"chrome136_{new_p.id}"
+                        c136_dir.mkdir(parents=True, exist_ok=True)
+                        (c136_dir / "imported_cookies.json").write_text(json.dumps(entry["imported_cookies"], ensure_ascii=False, indent=2), encoding="utf-8")
                     except Exception:
                         pass
             
-            # Lưu imported_cookies.json
-            if entry.get("imported_cookies"):
-                manager.import_cookies(new_p.id, entry["imported_cookies"])
+                # Đánh dấu cờ profile được nhập từ cookie bundle
                 try:
-                    c136_dir = BASE_DIR / "data" / "browsers" / f"chrome136_{new_p.id}"
-                    c136_dir.mkdir(parents=True, exist_ok=True)
-                    (c136_dir / "imported_cookies.json").write_text(json.dumps(entry["imported_cookies"], ensure_ascii=False, indent=2), encoding="utf-8")
+                    bundle_flag = Path(new_p.user_data_dir) / "bundle_imported.flag"
+                    bundle_flag.write_text("1", encoding="utf-8")
                 except Exception:
                     pass
             
-            # Đánh dấu cờ profile được nhập từ cookie bundle
-            try:
-                bundle_flag = Path(new_p.user_data_dir) / "bundle_imported.flag"
-                bundle_flag.write_text("1", encoding="utf-8")
-            except Exception:
-                pass
-            
-            created.append({"id": new_p.id, "name": new_p.name})
-            if account_email:
-                existing_emails.add(account_email)
-        except Exception as e:
-            errors.append({"name": entry.get("name", "?"), "error": str(e)})
+                created.append({"id": new_p.id, "name": new_p.name})
+                if account_email:
+                    existing_emails.add(account_email)
+            except Exception as e:
+                errors.append({"name": entry.get("name", "?"), "error": str(e)})
     
     return {
         "ok": True,
@@ -1158,105 +1356,106 @@ async def import_lite_session_endpoint(file: UploadFile = File(...)):
                 if len(parts) > 1 and parts[0]:
                     profile_folders.add(parts[0])
 
-            existing_emails = _profile_account_emails()
+            with manager._lock:
+                existing_emails = _profile_account_emails()
 
-            for p_folder in sorted(profile_folders):
-                try:
-                    meta_path = f"{p_folder}/profile_meta.json"
-                    meta = {}
-                    if meta_path in namelist:
-                        try:
-                            meta = json.loads(zipf.read(meta_path).decode("utf-8"))
-                        except Exception:
-                            pass
-
-                    name = meta.get("name") or p_folder
-                    account_raw = ""
-                    ms_acc_path = f"{p_folder}/ms_account.txt"
-                    if ms_acc_path in namelist:
-                        try:
-                            account_raw = zipf.read(ms_acc_path).decode("utf-8").strip()
-                        except Exception:
-                            pass
-
-                    account_email = _normalize_account_email(account_raw or name)
-                    if account_email and account_email in existing_emails:
-                        errors.append(f"{name}: Email {account_email} đã tồn tại, bỏ qua")
-                        continue
-
-                    # Tạo profile mới
-                    new_p = manager.create_profile(
-                        name=name,
-                        os=meta.get("os", "windows"),
-                        browser="chromium",
-                        proxy=meta.get("proxy"),
-                        notes="đã nhập lite session",
-                        fingerprint_preset=True
-                    )
-
-                    target_dirs = [
-                        Path(new_p.user_data_dir),
-                        BASE_DIR / "data" / "browsers" / f"chrome136_{new_p.id}"
-                    ]
-
-                    for tdir in target_dirs:
-                        tdir.mkdir(parents=True, exist_ok=True)
-                        (tdir / "bundle_imported.flag").write_text("1", encoding="utf-8")
-
-                    # Ghi ms_account.txt
-                    if account_raw:
-                        for tdir in target_dirs:
-                            (tdir / "ms_account.txt").write_text(account_raw, encoding="utf-8")
-
-                    # Ghi fingerprint.json
-                    fp_path = f"{p_folder}/fingerprint.json"
-                    if fp_path in namelist:
-                        try:
-                            fp_bytes = zipf.read(fp_path)
-                            for tdir in target_dirs:
-                                (tdir / "fingerprint.json").write_bytes(fp_bytes)
-                        except Exception:
-                            pass
-
-                    # Đọc và nạp Decrypted Cookies vào profile mới
-                    cookies_list = []
-                    for ck_name in (f"{p_folder}/imported_cookies.json", f"{p_folder}/cookies.json"):
-                        if ck_name in namelist:
+                for p_folder in sorted(profile_folders):
+                    try:
+                        meta_path = f"{p_folder}/profile_meta.json"
+                        meta = {}
+                        if meta_path in namelist:
                             try:
-                                raw_ck = zipf.read(ck_name).decode("utf-8")
-                                cookies_list = json.loads(raw_ck)
-                                if isinstance(cookies_list, list) and cookies_list:
-                                    break
+                                meta = json.loads(zipf.read(meta_path).decode("utf-8"))
                             except Exception:
                                 pass
 
-                    if cookies_list:
-                        # Ghi vào imported_cookies.json của cả 2 target dirs
-                        cookies_json_bytes = json.dumps(cookies_list, ensure_ascii=False, indent=2).encode("utf-8")
+                        name = meta.get("name") or p_folder
+                        account_raw = ""
+                        ms_acc_path = f"{p_folder}/ms_account.txt"
+                        if ms_acc_path in namelist:
+                            try:
+                                account_raw = zipf.read(ms_acc_path).decode("utf-8").strip()
+                            except Exception:
+                                pass
+
+                        account_email = _normalize_account_email(account_raw) or _profile_name_email(name)
+                        if account_email and account_email in existing_emails:
+                            errors.append(f"{name}: Email {account_email} đã tồn tại, bỏ qua")
+                            continue
+
+                        # Tạo profile mới
+                        new_p = manager.create_profile(
+                            name=name,
+                            os=meta.get("os", "windows"),
+                            browser="chromium",
+                            proxy=meta.get("proxy"),
+                            notes="đã nhập lite session",
+                            fingerprint_preset=True
+                        )
+
+                        target_dirs = [
+                            Path(new_p.user_data_dir),
+                            BASE_DIR / "data" / "browsers" / f"chrome136_{new_p.id}"
+                        ]
+
                         for tdir in target_dirs:
-                            (tdir / "imported_cookies.json").write_bytes(cookies_json_bytes)
-                        # Nạp qua manager.import_cookies
-                        manager.import_cookies(new_p.id, cookies_list)
+                            tdir.mkdir(parents=True, exist_ok=True)
+                            (tdir / "bundle_imported.flag").write_text("1", encoding="utf-8")
 
-                    # Giải nén các file trong Default/ (Local Storage, IndexedDB, Session Storage)
-                    # Bỏ qua file SQLite nhị phân Cookies cũ của máy B để tránh lỗi giải mã DPAPI
-                    prefix_match = f"{p_folder}/Default/"
-                    for item in namelist:
-                        if item.startswith(prefix_match) and not item.endswith("/"):
-                            rel_sub = item[len(prefix_match):]
-                            if rel_sub.lower().startswith("network/cookies"):
-                                continue
-                            content_bytes = zipf.read(item)
+                        # Ghi ms_account.txt
+                        if account_raw:
                             for tdir in target_dirs:
-                                dest_file = tdir / "Default" / rel_sub
-                                dest_file.parent.mkdir(parents=True, exist_ok=True)
-                                dest_file.write_bytes(content_bytes)
+                                (tdir / "ms_account.txt").write_text(account_raw, encoding="utf-8")
 
-                    created_profiles.append({"id": new_p.id, "name": new_p.name})
-                    if account_email:
-                        existing_emails.add(account_email)
-                except Exception as ex:
-                    errors.append(f"{p_folder}: {str(ex)}")
+                        # Ghi fingerprint.json
+                        fp_path = f"{p_folder}/fingerprint.json"
+                        if fp_path in namelist:
+                            try:
+                                fp_bytes = zipf.read(fp_path)
+                                for tdir in target_dirs:
+                                    (tdir / "fingerprint.json").write_bytes(fp_bytes)
+                            except Exception:
+                                pass
+
+                        # Đọc và nạp Decrypted Cookies vào profile mới
+                        cookies_list = []
+                        for ck_name in (f"{p_folder}/imported_cookies.json", f"{p_folder}/cookies.json"):
+                            if ck_name in namelist:
+                                try:
+                                    raw_ck = zipf.read(ck_name).decode("utf-8")
+                                    cookies_list = json.loads(raw_ck)
+                                    if isinstance(cookies_list, list) and cookies_list:
+                                        break
+                                except Exception:
+                                    pass
+
+                        if cookies_list:
+                            # Ghi vào imported_cookies.json của cả 2 target dirs
+                            cookies_json_bytes = json.dumps(cookies_list, ensure_ascii=False, indent=2).encode("utf-8")
+                            for tdir in target_dirs:
+                                (tdir / "imported_cookies.json").write_bytes(cookies_json_bytes)
+                            # Nạp qua manager.import_cookies
+                            manager.import_cookies(new_p.id, cookies_list)
+
+                        # Giải nén các file trong Default/ (Local Storage, IndexedDB, Session Storage)
+                        # Bỏ qua file SQLite nhị phân Cookies cũ của máy B để tránh lỗi giải mã DPAPI
+                        prefix_match = f"{p_folder}/Default/"
+                        for item in namelist:
+                            if item.startswith(prefix_match) and not item.endswith("/"):
+                                rel_sub = item[len(prefix_match):]
+                                if rel_sub.lower().startswith("network/cookies"):
+                                    continue
+                                content_bytes = zipf.read(item)
+                                for tdir in target_dirs:
+                                    dest_file = tdir / "Default" / rel_sub
+                                    dest_file.parent.mkdir(parents=True, exist_ok=True)
+                                    dest_file.write_bytes(content_bytes)
+
+                        created_profiles.append({"id": new_p.id, "name": new_p.name})
+                        if account_email:
+                            existing_emails.add(account_email)
+                    except Exception as ex:
+                        errors.append(f"{p_folder}: {str(ex)}")
     finally:
         try: temp_zip.unlink(missing_ok=True)
         except Exception: pass
@@ -1274,12 +1473,19 @@ FREE_GEN_FIRST_WAIT_MS = 8000
 FREE_GEN_RETRY_WAIT_MS = 20000
 FREE_GEN_MANUAL_FIRST_WAIT_MS = 12000
 FREE_GEN_NEGATIVE_GRACE_MS = 5000
-FREE_GEN_OFFER_WAIT_MS = 8000
+FREE_GEN_OFFER_WAIT_MS = 2000
+FREE_GEN_OTHER_SETTLE_MS = 1000
+FREE_GEN_OTHER_READ_MS = 3000
+FREE_GEN_OTHER_GRACE_MS = 750
+FREE_GEN_OTHER_NAVIGATION_MS = 8000
 FREE_GEN_PAGE_SETTLE_MS = 2000
 FREE_GEN_AUTO_FIRST_WAIT_MS = 12000
 FREE_GEN_AUTO_RETRY_WAIT_MS = 25000
 FREE_GEN_AUTO_SETTLE_MS = 3500
 FREE_GEN_AUTO_NEGATIVE_GRACE_MS = 8000
+# Give the Genjutsu editor time to finish loading its account allowance.
+FREE_GEN_GENJUTSU_SETTLE_MS = 10000
+FREE_GEN_GENJUTSU_NEGATIVE_GRACE_MS = 10000
 
 
 def check_free_gen_full_flow(
@@ -1288,9 +1494,24 @@ def check_free_gen_full_flow(
     *, confirm_reload: bool = False, page_settle_ms: int = FREE_GEN_PAGE_SETTLE_MS,
     negative_grace_ms: int = FREE_GEN_NEGATIVE_GRACE_MS,
 ) -> Optional[str]:
-    """Lưu Free Gen đầu tiên trên Genjutsu hoặc Lite, rồi mới xét Seedance nếu cả hai đều thiếu."""
+    """Lưu Free Gen đầu tiên tìm thấy, ưu tiên Genjutsu, Happy Wan rồi Kling."""
     HIGGSFIELD_VIP_URL = "https://higgsfield.ai/ai/video?model=genjutsu"
-    HIGGSFIELD_LITE_URL = "https://higgsfield.ai/ai/video?model=genjutsu-lite"
+    models = (
+        (HIGGSFIELD_VIP_URL, ""),
+        ("https://higgsfield.ai/ai/video?model=happy-wan", " happy-wan"),
+        ("https://higgsfield.ai/ai/video?model=kling_4_5_preview", " kling_4_5_preview"),
+    )
+
+    class ModelRedirected(Exception):
+        pass
+
+    def _require_requested_model(url):
+        from urllib.parse import parse_qs, urlsplit
+        actual, expected = urlsplit(page.url), urlsplit(url)
+        if (actual.scheme != "https" or actual.hostname != "higgsfield.ai"
+                or actual.path.rstrip("/") != expected.path.rstrip("/")
+                or parse_qs(actual.query).get("model") != parse_qs(expected.query).get("model")):
+            raise ModelRedirected()
 
     live_profile = manager.get_profile(profile_id)
     if not live_profile:
@@ -1305,15 +1526,16 @@ def check_free_gen_full_flow(
             manager._save()
         return val
 
-    def _eval_free_info(info, is_lite=False):
+    def _eval_free_info(info, suffix=""):
         if not info:
             return None
         free_count = info.get("count")
         has_free = not info.get("disabled") and (free_count is None or free_count > 0)
         if not has_free:
             return None
-        quality = info.get("quality") or read_quality(page, timeout_ms=timeout_ms) or ""
-        suffix = " lite" if is_lite else ""
+        quality = info.get("quality") or read_quality(
+            page, timeout_ms=FREE_GEN_OTHER_READ_MS if suffix else timeout_ms,
+        ) or ""
         if free_count is not None and quality:
             tag = f"free gen {free_count} {quality}{suffix}"
         elif free_count is not None:
@@ -1330,61 +1552,77 @@ def check_free_gen_full_flow(
     except Exception:
         pass
 
-    saved_tag = (live_profile.notes or "").strip().lower()
-    retain_saved_tag = False
     incomplete = False
-    for url, is_lite in ((HIGGSFIELD_VIP_URL, False), (HIGGSFIELD_LITE_URL, True)):
+    for url, suffix in models:
+        is_genjutsu = url == HIGGSFIELD_VIP_URL
+        settle_ms = max(page_settle_ms, FREE_GEN_GENJUTSU_SETTLE_MS) if is_genjutsu else FREE_GEN_OTHER_SETTLE_MS
+        grace_ms = max(negative_grace_ms, FREE_GEN_GENJUTSU_NEGATIVE_GRACE_MS) if is_genjutsu else FREE_GEN_OTHER_GRACE_MS
         try:
             if page.url != url:
-                navigate_higgsfield(page, url)
-            page.wait_for_timeout(page_settle_ms)
+                if is_genjutsu:
+                    navigate_higgsfield(page, url)
+                else:
+                    navigate_higgsfield(page, url, attempts=1, timeout_ms=FREE_GEN_OTHER_NAVIGATION_MS)
+            page.wait_for_timeout(settle_ms)
+            _require_requested_model(url)
             info = read_free_gens(
-                page, timeout_ms=fast_first_step_ms, enable=False,
-                negative_grace_ms=negative_grace_ms,
+                page, timeout_ms=max(fast_first_step_ms, grace_ms + 1000) if is_genjutsu else FREE_GEN_OTHER_READ_MS, enable=False,
+                negative_grace_ms=grace_ms,
             )
-            tag = None if confirm_reload else _eval_free_info(info, is_lite)
-            if not tag:
-                previous_info = info
+            _require_requested_model(url)
+            tag = _eval_free_info(info, suffix)
+            if not tag and is_genjutsu:
                 page.reload(wait_until="domcontentloaded", timeout=30000)
-                page.wait_for_timeout(page_settle_ms)
+                page.wait_for_timeout(settle_ms)
+                _require_requested_model(url)
                 info = read_free_gens(
                     page, timeout_ms=timeout_ms, enable=False,
-                    negative_grace_ms=negative_grace_ms,
+                    negative_grace_ms=grace_ms,
                 )
-                tag = _eval_free_info(info, is_lite)
+                _require_requested_model(url)
+                tag = _eval_free_info(info, suffix)
                 if confirm_reload and not tag:
                     page.reload(wait_until="domcontentloaded", timeout=30000)
-                    page.wait_for_timeout(page_settle_ms)
+                    page.wait_for_timeout(settle_ms)
+                    _require_requested_model(url)
                     info = read_free_gens(
                         page, timeout_ms=timeout_ms, enable=False,
-                        negative_grace_ms=negative_grace_ms,
+                        negative_grace_ms=grace_ms,
                     )
-                    tag = _eval_free_info(info, is_lite)
-                if confirm_reload and info is None:
-                    incomplete = True
-                suffix = " lite" if is_lite else ""
-                if previous_info is None and info is None and saved_tag in (
-                    "free gen 1 720p" + suffix, "free gen 1 480p" + suffix,
-                ):
-                    retain_saved_tag = True
+                    _require_requested_model(url)
+                    tag = _eval_free_info(info, suffix)
+        except ModelRedirected:
+            print(f"[{profile_id}] Trang chuyển sang model hoặc trang khác, chưa kiểm tra được {url}.")
+            from urllib.parse import urlsplit
+            current = urlsplit(page.url)
+            if _is_microsoft_auth_url(page.url) or (
+                current.hostname == "higgsfield.ai"
+                and (current.path.startswith("/auth/") or current.path == "/quiz")
+            ):
+                return None
+            if is_genjutsu:
+                return None
+            incomplete = True
+            continue
         except Exception as e:
             print(f"[{profile_id}] Chưa kiểm tra xong {url}, giữ tag hiện tại: {e}")
             return None
         if tag:
+            try:
+                _require_requested_model(url)
+            except ModelRedirected:
+                if is_genjutsu:
+                    return None
+                incomplete = True
+                continue
             print(f"[{profile_id}] Đã nhận diện {tag}.")
             return _save_tag(tag)
 
-    if retain_saved_tag:
-        print(f"[{profile_id}] Chưa đọc được trạng thái Free Gen để thay tag {saved_tag}.")
-        return saved_tag
-
-    if incomplete and saved_tag.startswith("free gen"):
-        print(f"[{profile_id}] Chưa đọc đủ trạng thái Free Gen sau khi tải lại; giữ tag hiện tại.")
-        return None
-
     # Hộp quà Seedance nằm trên Genjutsu thường.
     try:
-        navigate_higgsfield(page, HIGGSFIELD_VIP_URL)
+        if page.url != HIGGSFIELD_VIP_URL:
+            navigate_higgsfield(page, HIGGSFIELD_VIP_URL, attempts=1, timeout_ms=FREE_GEN_OTHER_NAVIGATION_MS)
+        _require_requested_model(HIGGSFIELD_VIP_URL)
         has_offer = has_seedance_free_seconds_offer(page, timeout_ms=FREE_GEN_OFFER_WAIT_MS)
     except Exception as e:
         print(f"[{profile_id}] Chưa kiểm tra được hộp quà, giữ tag hiện tại: {e}")
@@ -1680,13 +1918,21 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                     or ms_btn_visible
                     or has_higgsfield_login_dialog(page)
                     or "auth/sign-in" in page.url
+                    or _is_higgsfield_sso_callback(page.url)
                     or "higgsfield.ai/quiz" in page.url
                     or _is_microsoft_auth_url(page.url)
                 )
                 if not login_entry_ready:
                     max_login_entry_retries = 5
+                    verification_attempted = False
                     for login_attempt in range(1, max_login_entry_retries + 1):
-                        if login_attempt > 1:
+                        if _handle_login_verification(page):
+                            verification_attempted = True
+                            page.wait_for_timeout(1000)
+                            continue
+                        skip_reload = verification_attempted
+                        verification_attempted = False
+                        if login_attempt > 1 and not skip_reload:
                             print(
                                 f"Login entry chưa sẵn sàng; tải lại và thử lại "
                                 f"({login_attempt}/{max_login_entry_retries})"
@@ -1788,10 +2034,12 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                         break
                                 except Exception:
                                     pass
-                                if _is_microsoft_auth_url(page.url) or "higgsfield.ai/quiz" in page.url:
+                                if (_is_microsoft_auth_url(page.url) or _is_higgsfield_sso_callback(page.url)
+                                        or "higgsfield.ai/quiz" in page.url):
                                     break
                                 page.wait_for_timeout(500)
-                            if login_entry_ready or ms_btn_visible or _is_microsoft_auth_url(page.url) or "higgsfield.ai/quiz" in page.url:
+                            if (login_entry_ready or ms_btn_visible or _is_microsoft_auth_url(page.url)
+                                    or _is_higgsfield_sso_callback(page.url) or "higgsfield.ai/quiz" in page.url):
                                 break
                             print(f"{label} did not open Microsoft sign-in; trying the other button.")
                             accept_cookie_notice()
@@ -1799,6 +2047,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         login_entry_ready = (
                             login_entry_ready or ms_btn_visible
                             or "auth/sign-in" in page.url
+                            or _is_higgsfield_sso_callback(page.url)
                             or "higgsfield.ai/quiz" in page.url
                             or _is_microsoft_auth_url(page.url)
                         )
@@ -1827,6 +2076,8 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                 try:
                     for _ in range(15):
                         if already_logged_in:
+                            break
+                        if _is_higgsfield_sso_callback(page.url):
                             break
                         if "quiz" in page.url:
                             print("Đã phát hiện URL login sẵn (quiz), bỏ qua chờ popup!")
@@ -1897,7 +2148,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                 
                 if not already_logged_in:
                     # B3: Click "Continue with Microsoft" nếu chưa chuyển sang Microsoft
-                    if not _is_microsoft_auth_url(page.url):
+                    if not _is_microsoft_auth_url(page.url) and not _is_higgsfield_sso_callback(page.url):
                         try:
                             accept_cookie_notice()
                             consent_checked = _check_higgsfield_signup_consent(page)
@@ -1907,6 +2158,11 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                 print("Checked Higgsfield signup consent")
                             fallback_status = 'not_ready'
                             for _ in range(15):
+                                if _is_microsoft_auth_url(page.url) or _is_higgsfield_sso_callback(page.url):
+                                    break
+                                if _handle_login_verification(page):
+                                    page.wait_for_timeout(1000)
+                                    continue
                                 ms_btn = page.locator('button:has-text("Continue with Microsoft"):visible').first
                                 if ms_btn.is_visible(timeout=500):
                                     ms_btn.scroll_into_view_if_needed(timeout=1000)
@@ -1923,16 +2179,16 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             else:
                                 raise RuntimeError(f"Không mở được Microsoft (trạng thái: {fallback_status})")
                         except Exception as e:
-                            if not _is_microsoft_auth_url(page.url):
+                            if not _is_microsoft_auth_url(page.url) and not _is_higgsfield_sso_callback(page.url):
                                 leave_chrome_for_manual_login(f"Login entry did not reach Microsoft sign-in: {e}")
                                 return
                     else:
-                        print("Trang hiện tại đã ở Microsoft sign-in, tiếp tục đăng nhập...")
+                        print("Trang đang ở Microsoft sign-in hoặc SSO callback, tiếp tục đăng nhập...")
                     
                     # Đợi chuyển sang trang login.microsoftonline.com / login.live.com hoặc đợi đến khi avatar xuất hiện
                     try:
                         for _ in range(30):
-                            if _is_microsoft_auth_url(page.url):
+                            if _is_microsoft_auth_url(page.url) or _is_higgsfield_sso_callback(page.url):
                                 break
                             if "higgsfield.ai/quiz" in page.url:
                                 break
@@ -2182,6 +2438,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                 captcha_active = False
                 keep_open_before_captcha = keep_open
                 callback_reloads = 0
+                last_sso_visual_attempt = 0.0
                 watchdog_state = ""
                 watchdog_state_since = time.monotonic()
                 recovery_known_uids = set()
@@ -2198,6 +2455,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                 max_recovery_retries = 4
                 recovery_restart_attempts = 0
                 recovery_back_attempts = None
+                recovery_latest_retry_attempted = False
                 wrong_code_error_count = 0
                 wrong_code_error_active = False
                 original_profile_note = getattr(profile, "notes", "") or ""
@@ -2207,6 +2465,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                 unavailable_keep_open_before = None
                 unavailable_last_attempt = 0.0
                 unavailable_baseline_attempted = False
+                microsoft_identifier_attempts = 0
 
                 def restore_watchdog_note():
                     try:
@@ -2245,12 +2504,14 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                     nonlocal recovery_code_requested, recovery_last_poll
                     nonlocal recovery_api_denied, recovery_last_web_code, keep_open
                     nonlocal use_password_last_click, recovery_restart_attempts, recovery_back_attempts
+                    nonlocal recovery_latest_retry_attempted
                     nonlocal wrong_code_error_count, wrong_code_error_active
                     nonlocal password_submitted
                     nonlocal close_after_recovery_retries
                     nonlocal unavailable_recovery_clicked
                     nonlocal unavailable_keep_open_before
                     nonlocal unavailable_last_attempt, unavailable_baseline_attempted
+                    nonlocal microsoft_identifier_attempts
                     if not ms_email or not ms_password:
                         return False
                     try:
@@ -2278,6 +2539,40 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                 except Exception:
                                     pass
                             return None
+
+                        # Handle the standard Microsoft sign-in form before
+                        # probing the recovery mailbox; the latter may block.
+                        identifier = first_visible(
+                            '#i0116:not([type="hidden"]), input[name="loginfmt"], '
+                            'input[autocomplete="username"]'
+                        )
+                        password_visible = first_visible(
+                            '#i0118, input[name="passwd"], #passwordEntry, input[type="password"]'
+                        )
+                        if identifier is not None and password_visible is None and not any(
+                            text in body_lower for text in (
+                                "verify your email", "xác minh email", "enter the code",
+                                "enter your code", "nhập mã", "alternate email",
+                            )
+                        ) and not has_microsoft_code_entry(page):
+                            if microsoft_identifier_attempts >= 3:
+                                leave_chrome_for_manual_login("Microsoft chưa chuyển bước sau 3 lần nhập email")
+                                return True
+                            if identifier.input_value().strip().lower() != ms_email.strip().lower():
+                                type_like_human(identifier, ms_email, timeout=3000, delay=35)
+                            next_button = first_visible(
+                                '#idSIButton9, button[data-testid="primaryButton"], '
+                                'button[type="submit"], input[type="submit"]'
+                            )
+                            if next_button is not None and next_button.is_enabled():
+                                next_button.click(timeout=3000)
+                            else:
+                                identifier.press("Enter")
+                            microsoft_identifier_attempts += 1
+                            print("Watchdog: đã nhập email Microsoft và bấm Next")
+                            page.wait_for_timeout(1500)
+                            return True
+                        microsoft_identifier_attempts = 0
 
                         def otp_rejected():
                             error = first_visible('#iVerifyCodeError') or first_visible(
@@ -2362,6 +2657,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                     recovery_code_requested = False
                                     recovery_last_poll = 0.0
                                     recovery_last_web_code = ""
+                                    recovery_latest_retry_attempted = False
                                     print("Watchdog: selected recovery email after password sign-in became unavailable")
                                     return True
                             if not unavailable_recovery_clicked:
@@ -2375,9 +2671,12 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         unavailable_last_attempt = 0.0
                         unavailable_baseline_attempted = False
 
-                        def submit_recovery_code(code, source):
+                        def submit_recovery_code(code, source, *, force_reenter=False):
                             nonlocal recovery_last_web_code, recovery_code_requested
-                            submitted = fill_and_submit_otp(page, code, first_visible)
+                            if force_reenter:
+                                submitted = fill_and_submit_otp(page, code, first_visible, force_reenter=True)
+                            else:
+                                submitted = fill_and_submit_otp(page, code, first_visible)
                             if submitted:
                                 print(f"Watchdog: submitted OTP ({source}); waiting for Microsoft")
                             page.wait_for_timeout(3000)
@@ -2417,6 +2716,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             recovery_code_requested = False
                             recovery_last_poll = 0.0
                             recovery_last_web_code = ""
+                            recovery_latest_retry_attempted = False
                             print("Watchdog: selected an email-code option on 'Almost there'")
                             return True
                         code_entry_visible = has_microsoft_code_entry(page)
@@ -2510,6 +2810,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                         proof_radio.check(timeout=3000)
                                         recovery_code_requested = False
                                         recovery_baseline_ready = False
+                                        recovery_latest_retry_attempted = False
                                         print("Watchdog: selected recovery email radio")
                                         return True
 
@@ -2534,6 +2835,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                     recovery_code_requested = False
                                     recovery_last_poll = 0.0
                                     recovery_last_web_code = ""
+                                    recovery_latest_retry_attempted = False
                                     print("Watchdog: selected V2 recovery email tile")
                                     return True
 
@@ -2582,6 +2884,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                     print(f"Recovery mailbox baseline error: {baseline_error}")
                                 choice_element.click(timeout=3000, force=True)
                                 recovery_code_requested = False
+                                recovery_latest_retry_attempted = False
                                 print("Watchdog: selected V2 recovery email method")
                                 return True
 
@@ -2677,6 +2980,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                                 recovery_last_poll = 0.0
                                 recovery_last_web_code = ""
                                 recovery_back_attempts = None
+                                recovery_latest_retry_attempted = False
                                 print("Watchdog: entered recovery email and requested code")
                                 return True
 
@@ -2691,6 +2995,58 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             )
                             if otp_input is not None or is_otp_stage:
                                 if otp_rejected():
+                                    if recovery_back_attempts is None and not recovery_latest_retry_attempted:
+                                        # The code may have been typed incorrectly. Refresh the
+                                        # mailbox and retry its latest code once on this same page.
+                                        recovery_latest_retry_attempted = True
+                                        prior_code = recovery_last_web_code
+                                        if prior_code:
+                                            rejected_recovery_codes.add(prior_code)
+                                        excluded = rejected_recovery_codes - {prior_code}
+                                        original_url = page.url
+                                        page.wait_for_timeout(1500)
+                                        if page.url != original_url or not otp_rejected():
+                                            return True
+                                        set_watchdog_note("📧 Đang tải lại mã OTP mới nhất...")
+                                        print("Watchdog: thử lại mã mới nhất trước khi nhập lại mail khôi phục")
+                                        latest_code = None
+                                        try:
+                                            if recovery_email.lower().endswith("@fviainboxes.com"):
+                                                latest_code = read_code_in_fviainboxes_tab(
+                                                    context, recovery_email, timeout_ms=20000, refresh=True,
+                                                    exclude_codes=excluded, return_to=page,
+                                                )
+                                            elif recovery_api_denied:
+                                                latest_code = read_code_in_smail_tab(
+                                                    context, recovery_email, recovery_password, timeout_ms=20000,
+                                                    refresh=True, exclude_codes=excluded,
+                                                )
+                                            else:
+                                                _, latest_code = fetch_roundcube_messages(
+                                                    recovery_email, recovery_password, timeout=15
+                                                )
+                                        except Exception as retry_error:
+                                            print(f"Watchdog: không lấy được mã để thử lại: {type(retry_error).__name__}")
+                                        finally:
+                                            try:
+                                                if not page.is_closed():
+                                                    page.bring_to_front()
+                                            except Exception:
+                                                pass
+                                        if page.is_closed() or page.url != original_url or not otp_rejected():
+                                            return True
+                                        current_otp_input = first_visible(
+                                            '#codeEntry-0, input[id^="codeEntry-"], div[data-testid="codeEntry"] input, '
+                                            'div[data-testid="codeInputWrapper"] input, input[aria-label*="Enter code digit" i], '
+                                            'input[inputmode="numeric"], input[name="otc"], #iOttText, input[autocomplete="one-time-code"]'
+                                        )
+                                        if latest_code and latest_code not in excluded and current_otp_input is not None:
+                                            wrong_code_error_active = False
+                                            recovery_last_web_code = ""
+                                            submit_recovery_code(latest_code, "thử lại mã mới nhất", force_reenter=True)
+                                        else:
+                                            print("Watchdog: không có mã phù hợp để thử lại; sẽ nhập lại mail khôi phục")
+                                        return True
                                     if recovery_back_attempts is None:
                                         if wrong_code_error_count > max_recovery_retries:
                                             close_after_recovery_retries = True
@@ -2867,7 +3223,17 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
 
                 login_restarts = 0
                 video_login_reloaded = False
+                known_login_pages = list(context.pages)
                 for _ in range(720):
+                    next_page = _new_sso_callback_page(page, context, known_login_pages)
+                    if next_page is not page:
+                        page = next_page
+                        known_login_pages = list(context.pages)
+                        print("Watchdog: chuyển sang tab SSO callback đang hiển thị hoặc mới mở.")
+                        try:
+                            page.bring_to_front()
+                        except Exception:
+                            pass
                     # Poll quickly so three concurrent browsers do not sit on a stale step.
                     try:
                         _is_quiz = "higgsfield.ai/quiz" in page.url
@@ -2937,7 +3303,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             "Please try again",
                             "Something went wrong"
                         ]
-                        for err_text in error_texts:
+                        for err_text in error_texts if "higgsfield.ai/quiz" in page.url else []:
                             err_el = page.locator(f'text="{err_text}"')
                             if err_el.count() > 0 and err_el.first.is_visible(timeout=300):
                                 print(f"⚠️ Phát hiện lỗi Quiz: '{err_text}' — Đang reload trang và làm tiếp...")
@@ -2947,7 +3313,10 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                     except: pass
                     
                     # Fix: Ngăn việc click đúp mở quá nhiều tab bằng cách chuyển sang tab mới nếu nó vừa được tạo ra
-                    if len(context.pages) > 1:
+                    if len(context.pages) > 1 and not (
+                        _is_microsoft_auth_url(page.url)
+                        or "/auth/" in page.url or "higgsfield.ai/quiz" in page.url
+                    ):
                         for pg in context.pages:
                             if not pg.is_closed() and pg != page:
                                 if "higgsfield.ai" in pg.url:
@@ -3014,6 +3383,17 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         body_text = page.locator("body").inner_text(timeout=1000)
                     except Exception:
                         body_text = ""
+                    # Full-page Cloudflare challenges can hide their iframe
+                    # from the CDP frame tree. Use the visible widget only on
+                    # the Higgsfield callback, with a pause between attempts.
+                    if (_is_higgsfield_sso_callback(cur_url)
+                            and time.monotonic() - last_sso_visual_attempt >= 2):
+                        last_sso_visual_attempt = time.monotonic()
+                        from app.services.stealth import click_full_page_sso_checkbox
+                        if click_full_page_sso_checkbox(page):
+                            watchdog_state_since = time.monotonic()
+                            page.wait_for_timeout(1500)
+                            continue
                     try:
                         has_turnstile_frame = page.locator(
                             'iframe[src*="challenges.cloudflare.com"], '
@@ -3021,12 +3401,30 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         ).count() > 0
                     except Exception:
                         has_turnstile_frame = False
+                    has_turnstile_frame = has_turnstile_frame or _has_visible_turnstile_frame(page)
+                    has_clerk_widget = _has_visible_clerk_verification(page)
                     captcha_detected = (
                         "Verify you are human" in body_text
                         or "Xác minh bạn là con người" in body_text
                         or has_turnstile_frame
+                        or has_clerk_widget
                     )
                     if captcha_detected:
+                        # A nested iframe can be found before the Clerk wrapper.
+                        # Handle the wrapper first, just as on the login screen.
+                        if has_clerk_widget:
+                            if not captcha_active:
+                                captcha_active = True
+                                if signup_options.get("manual_open"):
+                                    keep_open = True
+                                set_watchdog_note("⚠️ Xác minh người")
+                                try:
+                                    page.bring_to_front()
+                                except Exception:
+                                    pass
+                            _handle_login_verification(page)
+                            page.wait_for_timeout(1000)
+                            continue
                         # Tự động di chuyển chuột và click Turnstile chuẩn người thật
                         try:
                             from app.services.stealth import solve_cloudflare_turnstile
@@ -3062,7 +3460,7 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         print("Watchdog: Cloudflare đã xác minh xong, tiếp tục tự động.")
 
                     if handle_microsoft_credentials():
-                        if close_after_recovery_retries:
+                        if close_after_recovery_retries or needs_manual_login:
                             return
                         watchdog_state = ""
                         watchdog_state_since = time.monotonic()
@@ -3081,7 +3479,8 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             box = clerk_wrapper.first.bounding_box()
                             if box:
                                 # Hộp kiểm Cloudflare thường nằm ở góc trái của khung (khoảng x + 35px)
-                                page.mouse.move(box["x"] + 45, box["y"] + box["height"] / 2)
+                                offset_x = min(45, max(8, box["width"] * 0.2))
+                                page.mouse.move(box["x"] + offset_x, box["y"] + box["height"] / 2)
                                 page.wait_for_timeout(300)
                                 page.mouse.down()
                                 page.wait_for_timeout(150)
@@ -3122,9 +3521,10 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                     if current_state != watchdog_state:
                         watchdog_state = current_state
                         watchdog_state_since = time.monotonic()
-                    elif callback_waiting and time.monotonic() - watchdog_state_since >= 15:
+                    elif callback_waiting and time.monotonic() - watchdog_state_since >= 45:
                         callback_reloads += 1
                         print(f"Watchdog: SSO callback treo, tự khôi phục lần {callback_reloads}/3")
+                        print(f"Watchdog SSO diagnostic: {_sso_verification_diagnostics(page, context)}", flush=True)
                         try:
                             if callback_reloads <= 2:
                                 page.reload(wait_until="domcontentloaded", timeout=30000)
@@ -3134,6 +3534,29 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             print(f"Watchdog callback reload: {type(callback_error).__name__}")
                         watchdog_state = ""
                         watchdog_state_since = time.monotonic()
+                        continue
+
+                    # A login click can open a separate Higgsfield sign-in tab.
+                    # Keep working on it while its provider buttons are loading.
+                    from urllib.parse import urlsplit
+                    signin_url = urlsplit(cur_url)
+                    if (signin_url.scheme == 'https' and signin_url.hostname == 'higgsfield.ai'
+                            and signin_url.path.rstrip('/') == '/auth/sign-in'):
+                        login_restarts += 1
+                        if login_restarts > 5:
+                            leave_chrome_for_manual_login("Không mở được đăng nhập sau 5 lần thử")
+                            return
+                        page, restart_status = restart_higgsfield_login(page, context)
+                        if restart_status == 'navigated':
+                            recovery_code_requested = False
+                            recovery_baseline_ready = False
+                            recovery_last_web_code = ""
+                            recovery_back_attempts = None
+                        elif restart_status == 'closed':
+                            leave_chrome_for_manual_login("Tab đăng nhập đã đóng")
+                            return
+                        elif restart_status == 'waiting':
+                            print("Bảng đăng nhập đang tải; giữ nguyên trang và thử lại.")
                         continue
                     
                     # Nếu trang đang ở bất kỳ trang nào của Higgsfield (trang chủ, explore, home, feed...) ngoài quiz và auth:
@@ -3151,7 +3574,13 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             page.wait_for_timeout(2000)
                             cur_url = page.url
 
-                    if any(s in cur_url for s in ["/ai/video", "genjutsu", "/supercomputer", "/canvas", "/cinema", "/marketing", "/shorts", "/mcp"]) and "quiz" not in cur_url:
+                    # The callback's redirect query often contains "genjutsu".
+                    # Classify only the Higgsfield page path so the watchdog
+                    # continues handling verification on /auth/sso-callback.
+                    content_path = urlsplit(cur_url).path.lower()
+                    if (is_higgs_main and any(s in content_path for s in [
+                            "/ai/video", "genjutsu", "/supercomputer", "/canvas",
+                            "/cinema", "/marketing", "/shorts", "/mcp"])):
                         login_state = wait_video_login_state(page, timeout_ms=video_login_timeout_ms)
                         if page.url != cur_url:
                             continue  # The tab may have moved to sign-in or onboarding while we waited.
@@ -3175,26 +3604,21 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         login_restarts += 1
                         if login_restarts > 5:
                             print("Login chưa thành công sau 5 lần khởi động lại luồng.")
-                            break
+                            leave_chrome_for_manual_login("Không mở được đăng nhập sau 5 lần thử")
+                            return
                         print(f"Còn nút Login/Sign up; tự đăng nhập lại lần {login_restarts}/5")
-                        auth_button = page.locator('button.hfnav-auth-login:visible, button.hfnav-auth-signup:visible').first
-                        if auth_button.count() == 0:
-                            auth_button = page.locator(VIDEO_GET_STARTED).first
-                        if auth_button.count() > 0:
-                            auth_button.click(timeout=3000, force=True)
-                        else:
-                            page.goto("https://higgsfield.ai/auth/sign-in", wait_until="domcontentloaded", timeout=30000)
-                        microsoft_button = page.locator('button:has-text("Continue with Microsoft"):visible').first
-                        try:
-                            microsoft_button.wait_for(state="visible", timeout=10000)
-                            microsoft_button.click(timeout=3000, force=True)
+                        accept_cookie_notice()
+                        page, restart_status = restart_higgsfield_login(page, context)
+                        if restart_status == 'navigated':
                             recovery_code_requested = False
                             recovery_baseline_ready = False
                             recovery_last_web_code = ""
                             recovery_back_attempts = None
-                        except Exception as restart_error:
-                            print(f"Chưa mở được Microsoft: {restart_error}; tải lại trang video")
-                            page.goto(HIGGSFIELD_URL, wait_until="domcontentloaded", timeout=30000)
+                        elif restart_status == 'closed':
+                            leave_chrome_for_manual_login("Tab đăng nhập đã đóng")
+                            return
+                        elif restart_status == 'waiting':
+                            print("Chưa thấy bước Microsoft; giữ nguyên trang đăng nhập và thử lại.")
                         continue
                         
                     # 0.5 Kiểm tra popup Congratulations (Upgrade promotion)
@@ -3743,9 +4167,6 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
 @router.post("/api/profiles/{profile_id}/set-ms-account")
 def set_ms_account(profile_id: str, payload: dict = Body(...)):
     """Lưu thông tin tài khoản Microsoft vào profile. Format: email|password|token|guid"""
-    profile = manager.get_profile(profile_id)
-    if not profile: raise HTTPException(404, "Profile not found")
-    
     raw = payload.get("raw", "").strip()
     if not raw:
         raise HTTPException(400, "Thiếu dữ liệu tài khoản")
@@ -3755,15 +4176,18 @@ def set_ms_account(profile_id: str, payload: dict = Body(...)):
         raise HTTPException(400, "Sai định dạng. Cần: email|password hoặc email|password|token|guid")
     
     email = parts[0].strip()
-    password = parts[1].strip()
-
     normalized_email = _normalize_account_email(email)
-    if normalized_email in _profile_account_emails(exclude_profile_id=profile_id):
-        raise HTTPException(409, f"Email {email} đã tồn tại ở profile khác, không lưu trùng")
-    
-    acc_file = Path(profile.user_data_dir) / "ms_account.txt"
-    acc_file.parent.mkdir(parents=True, exist_ok=True)
-    acc_file.write_text(raw, encoding="utf-8")
+    if not normalized_email or '\n' in raw or '\r' in raw:
+        raise HTTPException(400, "Email hoặc định dạng tài khoản không hợp lệ")
+    with manager._lock:
+        profile = manager.get_profile(profile_id)
+        if not profile: raise HTTPException(404, "Profile not found")
+        if normalized_email in _profile_account_emails(exclude_profile_id=profile_id):
+            raise HTTPException(409, f"Email {email} đã tồn tại ở profile khác, không lưu trùng")
+
+        acc_file = Path(profile.user_data_dir) / "ms_account.txt"
+        acc_file.parent.mkdir(parents=True, exist_ok=True)
+        acc_file.write_text(raw, encoding="utf-8")
     
     return {"ok": True, "email": email, "message": f"Đã lưu tài khoản {email}"}
 

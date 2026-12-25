@@ -7,3 +7,4 @@ camoufox==0.4.4
 browserforge==1.1.0
 httpx==0.28.1
 cloakbrowser
+Pillow>=10.0

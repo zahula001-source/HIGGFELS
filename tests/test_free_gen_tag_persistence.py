@@ -17,17 +17,18 @@ from app.manager import ProfileManager
 from app.models import Profile
 
 class FreeGenTagPersistenceTests(unittest.TestCase):
-    def test_missing_controls_do_not_replace_known_free_gen_with_gift(self):
+    def test_missing_controls_allow_seedance_offer_to_replace_old_tag(self):
         import app.api.profiles as api
         page = Mock(url="https://higgsfield.ai/ai/video?model=genjutsu")
         with patch.object(api, "manager") as manager, \
-             patch.object(api, "navigate_higgsfield"), \
+             patch.object(api, "navigate_higgsfield", side_effect=lambda page, url, **kwargs: setattr(page, "url", url)), \
              patch.object(api, "read_free_gens", return_value=None), \
              patch.object(api, "has_seedance_free_seconds_offer", return_value=True) as gift:
             manager.get_profile.return_value.notes = "free gen 1 720p"
-            self.assertEqual(api.check_free_gen_full_flow(page, "test"), "free gen 1 720p")
-            gift.assert_not_called()
-            manager.update_notes.assert_not_called()
+            manager.update_notes.return_value = True
+            self.assertEqual(api.check_free_gen_full_flow(page, "test"), api.SEEDANCE_FREE_SECONDS_TAG)
+            gift.assert_called_once()
+            manager.update_notes.assert_called_once_with("test", api.SEEDANCE_FREE_SECONDS_TAG)
 
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory(prefix="test_pm_")
@@ -148,38 +149,37 @@ class FreeGenTagPersistenceTests(unittest.TestCase):
                 # Giả lập:
                 # 1. genjutsu Lần 1: None
                 # 2. genjutsu Lần 2: None
-                # 3. genjutsu-lite Lần 1: None
-                # 4. genjutsu-lite Lần 2: {"count": 2, "disabled": False}
+                # 3. happy-wan: đọc nhanh và tìm thấy free gen
                 with patch.object(profiles_api, "read_free_gens", side_effect=[
-                    None, None, None, {"count": 2, "disabled": False}
+                    None, None, {"count": 2, "disabled": False},
                 ]) as mock_read, \
                      patch.object(profiles_api, "has_seedance_free_seconds_offer", return_value=False), \
                      patch.object(profiles_api, "read_quality", return_value="720p"), \
-                     patch.object(profiles_api, "navigate_higgsfield"):
+                     patch.object(profiles_api, "navigate_higgsfield", side_effect=lambda page, url, **kwargs: setattr(page, "url", url)) as navigate:
                     
                     res = profiles_api.check_free_gen_full_flow(
                         mock_page, "test-p1", timeout_ms=15000, fast_first_step_ms=4000
                     )
                     self.assertTrue(res)
+                    self.assertEqual([call.args[1] for call in navigate.call_args_list], [
+                        "https://higgsfield.ai/ai/video?model=happy-wan",
+                    ])
                     
                     # Kiểm tra các lần gọi read_free_gens:
                     # Lần 1 genjutsu: 4000ms
                     # Lần 2 genjutsu: 15000ms
-                    # Lần 1 genjutsu-lite: 4000ms
-                    # Lần 2 genjutsu-lite: 15000ms
+                    # happy-wan: đọc nhanh một lần
                     calls = mock_read.call_args_list
-                    self.assertEqual(len(calls), 4)
-                    self.assertEqual(calls[0].kwargs["timeout_ms"], 4000)
+                    self.assertEqual(len(calls), 3)
+                    self.assertEqual(calls[0].kwargs["timeout_ms"], 11000)
                     self.assertEqual(calls[1].kwargs["timeout_ms"], 15000)
-                    self.assertEqual(calls[2].kwargs["timeout_ms"], 4000)
-                    self.assertEqual(calls[3].kwargs["timeout_ms"], 15000)
-                    self.assertTrue(all(
-                        call.kwargs["negative_grace_ms"] == profiles_api.FREE_GEN_NEGATIVE_GRACE_MS
-                        and call.kwargs["enable"] is False for call in calls
-                    ))
+                    self.assertEqual(calls[2].kwargs["timeout_ms"], profiles_api.FREE_GEN_OTHER_READ_MS)
+                    self.assertTrue(all(call.kwargs["enable"] is False for call in calls))
+                    self.assertEqual(calls[0].kwargs["negative_grace_ms"], profiles_api.FREE_GEN_GENJUTSU_NEGATIVE_GRACE_MS)
+                    self.assertEqual(calls[2].kwargs["negative_grace_ms"], profiles_api.FREE_GEN_OTHER_GRACE_MS)
                     
                     p = pm.get_profile("test-p1")
-                    self.assertEqual(p.notes, "free gen 2 720p lite")
+                    self.assertEqual(p.notes, "free gen 2 720p happy-wan")
 
 if __name__ == "__main__":
     unittest.main()

@@ -127,7 +127,9 @@ class FreeGenSlowPageTests(unittest.TestCase):
                         confirm_reload=True, page_settle_ms=20, negative_grace_ms=100,
                     )
                 self.assertEqual(tag, "free gen 1 720p")
-                self.assertEqual(visits, [URL, URL, URL])
+                self.assertEqual(visits, [
+                    URL, URL, URL,
+                ])
                 self.assertEqual(page.get_by_role("switch").get_attribute("aria-checked"), "false")
                 manager.update_notes.assert_called_once_with("fixture", "free gen 1 720p")
             finally:
@@ -135,6 +137,28 @@ class FreeGenSlowPageTests(unittest.TestCase):
 
 
 class SignupFreeGenConfirmationTests(unittest.TestCase):
+    def test_genjutsu_positive_stops_before_other_models(self):
+        page = Mock(url=URL)
+        manager = Mock()
+        manager.get_profile.return_value = SimpleNamespace(notes="")
+        manager.update_notes.return_value = True
+        reads = []
+        def navigate(page, url, **kwargs):
+            page.url = url
+        def read(page, **kwargs):
+            reads.append(page.url)
+            if page.url == URL and reads.count(URL) == 2:
+                return {"count": 2, "quality": "720p"}
+            return {"count": 1, "quality": "480p"}
+        with patch.object(profiles_api, "manager", manager), \
+             patch.object(profiles_api, "navigate_higgsfield", side_effect=navigate), \
+             patch.object(profiles_api, "read_free_gens", side_effect=read):
+            tag = profiles_api.check_free_gen_full_flow(page, "fixture")
+        self.assertEqual(reads, [URL])
+        self.assertEqual(tag, "free gen 1 480p")
+        self.assertGreaterEqual(page.wait_for_timeout.call_args_list[0].args[0], 10000)
+        self.assertEqual(page.url, URL)
+
     def run_check(self, results, *, saved="ghi chú", offer=False):
         page = Mock(url=URL)
         manager = Mock()
@@ -148,45 +172,127 @@ class SignupFreeGenConfirmationTests(unittest.TestCase):
             "negative_grace_ms": profiles_api.FREE_GEN_AUTO_NEGATIVE_GRACE_MS,
         }
         with patch.object(profiles_api, "manager", manager), \
-             patch.object(profiles_api, "navigate_higgsfield"), \
+             patch.object(profiles_api, "navigate_higgsfield", side_effect=lambda page, url, **kwargs: setattr(page, "url", url)), \
              patch.object(profiles_api, "read_free_gens", side_effect=results) as read, \
              patch.object(profiles_api, "has_seedance_free_seconds_offer", return_value=offer) as gift:
             tag = profiles_api.check_free_gen_full_flow(page, "fixture", **settings)
         return tag, page, manager, read, gift
 
-    def test_reloads_even_when_initial_result_is_positive(self):
-        results = [{"count": 1, "quality": "720p"}, {"count": 2, "quality": "720p"}]
+    def test_positive_result_stops_even_when_reload_confirmation_requested(self):
+        results = [{"count": 1, "quality": "720p"}, {"count": 2, "quality": "720p"}] + [{"count": 0}] * 7
         tag, page, manager, read, gift = self.run_check(results)
-        self.assertEqual(tag, "free gen 2 720p")
-        page.reload.assert_called_once_with(wait_until="domcontentloaded", timeout=30000)
-        self.assertEqual([c.kwargs["timeout_ms"] for c in read.call_args_list], [12000, 25000])
-        self.assertTrue(all(c.kwargs["negative_grace_ms"] == 8000 and c.kwargs["enable"] is False
-                            for c in read.call_args_list))
-        self.assertEqual(page.wait_for_timeout.call_args_list, [unittest.mock.call(3500)] * 2)
-        manager.update_notes.assert_called_once_with("fixture", "free gen 2 720p")
+        self.assertEqual(tag, "free gen 1 720p")
+        page.reload.assert_not_called()
+        self.assertEqual([c.kwargs["timeout_ms"] for c in read.call_args_list], [12000])
+        self.assertEqual(read.call_args.kwargs["negative_grace_ms"], 10000)
+        self.assertFalse(read.call_args.kwargs["enable"])
+        self.assertEqual(page.wait_for_timeout.call_args_list, [unittest.mock.call(10000)])
+        manager.update_notes.assert_called_once_with("fixture", "free gen 1 720p")
         gift.assert_not_called()
 
+    def test_checks_kling_after_genjutsu_and_happy_wan_without_lite(self):
+        page = Mock(url=URL)
+        manager = Mock()
+        manager.get_profile.return_value = SimpleNamespace(notes="")
+        manager.update_notes.return_value = True
+        visited = []
+
+        def navigate(page, url, **kwargs):
+            visited.append(url)
+            page.url = url
+
+        with patch.object(profiles_api, "manager", manager), \
+             patch.object(profiles_api, "navigate_higgsfield", side_effect=navigate), \
+             patch.object(profiles_api, "read_free_gens", side_effect=[
+                 {"count": 0}, {"count": 0}, {"count": 0},
+                 {"count": 2, "quality": "720p"}
+             ]):
+            tag = profiles_api.check_free_gen_full_flow(page, "fixture")
+        self.assertEqual(visited, [
+            "https://higgsfield.ai/ai/video?model=happy-wan",
+            "https://higgsfield.ai/ai/video?model=kling_4_5_preview",
+        ])
+        self.assertEqual(tag, "free gen 2 720p kling_4_5_preview")
+        manager.update_notes.assert_called_once_with("fixture", tag)
+
+    def test_redirect_to_wrong_model_is_not_recorded_as_its_free_gen(self):
+        page = Mock(url=URL)
+        manager = Mock()
+        manager.get_profile.return_value = SimpleNamespace(notes="")
+        manager.update_notes.return_value = True
+
+        def navigate(page, url, **kwargs):
+            page.url = URL if "happy-wan" in url else url
+
+        with patch.object(profiles_api, "manager", manager), \
+             patch.object(profiles_api, "navigate_higgsfield", side_effect=navigate), \
+             patch.object(profiles_api, "read_free_gens", side_effect=[
+                 {"count": 0}, {"count": 0}, {"count": 1, "quality": "480p"}, {"count": 0}
+             ]) as read:
+            tag = profiles_api.check_free_gen_full_flow(page, "fixture")
+        self.assertEqual(read.call_count, 3)
+        self.assertEqual(tag, "free gen 1 480p kling_4_5_preview")
+
+    def test_redirect_while_reading_does_not_save_wrong_model(self):
+        page = Mock(url=URL)
+        manager = Mock()
+        manager.get_profile.return_value = SimpleNamespace(notes="")
+        manager.update_notes.return_value = True
+
+        def read(page, **kwargs):
+            if page.url == URL:
+                page.url = "https://higgsfield.ai/ai/video?model=other"
+            return {"count": 1, "quality": "720p"}
+
+        with patch.object(profiles_api, "manager", manager), \
+             patch.object(profiles_api, "navigate_higgsfield", side_effect=lambda page, url, **kwargs: setattr(page, "url", url)), \
+             patch.object(profiles_api, "read_free_gens", side_effect=read):
+            tag = profiles_api.check_free_gen_full_flow(page, "fixture")
+        self.assertIsNone(tag)
+        manager.update_notes.assert_not_called()
+
+    def test_missing_controls_after_full_check_set_no_free(self):
+        page = Mock(url=URL)
+        manager = Mock()
+        manager.get_profile.return_value = SimpleNamespace(notes="previous tag")
+        manager.update_notes.return_value = True
+        with patch.object(profiles_api, "manager", manager), \
+             patch.object(profiles_api, "navigate_higgsfield", side_effect=lambda page, url, **kwargs: setattr(page, "url", url)), \
+             patch.object(profiles_api, "read_free_gens", return_value=None) as read, \
+             patch.object(profiles_api, "has_seedance_free_seconds_offer", return_value=False):
+            self.assertEqual(profiles_api.check_free_gen_full_flow(page, "fixture"), "không free")
+        self.assertEqual(read.call_count, 4)
+        manager.update_notes.assert_called_once_with("fixture", "không free")
+
     def test_reloads_twice_when_result_is_still_negative(self):
-        results = [{"count": 0}, {"count": 0}, {"count": 1, "quality": "720p"}]
+        results = [{"count": 0}, {"count": 0}, {"count": 1, "quality": "720p"}] + [{"count": 0}] * 7
         tag, page, manager, read, _ = self.run_check(results)
         self.assertEqual(tag, "free gen 1 720p")
         self.assertEqual(page.reload.call_count, 2)
         self.assertEqual(read.call_count, 3)
         manager.update_notes.assert_called_once_with("fixture", "free gen 1 720p")
 
-    def test_incomplete_read_preserves_existing_note(self):
-        tag, page, manager, read, gift = self.run_check([None] * 6, saved="free gen 3 720p")
-        self.assertIsNone(tag)
-        self.assertEqual(page.reload.call_count, 4)
-        self.assertEqual(read.call_count, 6)
-        manager.update_notes.assert_not_called()
-        gift.assert_not_called()
+    def test_missing_controls_replace_old_free_tag_after_full_confirmation(self):
+        tag, page, manager, read, gift = self.run_check([None] * 10, saved="free gen 3 720p")
+        self.assertEqual(tag, "không free")
+        self.assertEqual(page.reload.call_count, 2)
+        self.assertEqual(read.call_count, 5)
+        for call in read.call_args_list[3:]:
+            self.assertEqual(call.kwargs["timeout_ms"], profiles_api.FREE_GEN_OTHER_READ_MS)
+            self.assertEqual(call.kwargs["negative_grace_ms"], profiles_api.FREE_GEN_OTHER_GRACE_MS)
+        self.assertEqual(gift.call_args.kwargs["timeout_ms"], 2000)
+        manager.update_notes.assert_called_once_with("fixture", "không free")
+        gift.assert_called_once()
 
     def test_persistent_negative_can_still_set_no_free(self):
-        tag, page, manager, read, gift = self.run_check([{"count": 0}] * 6)
+        tag, page, manager, read, gift = self.run_check([{"count": 0}] * 10)
         self.assertEqual(tag, "không free")
-        self.assertEqual(page.reload.call_count, 4)
-        self.assertEqual(read.call_count, 6)
+        self.assertEqual(page.reload.call_count, 2)
+        self.assertEqual(read.call_count, 5)
+        for call in read.call_args_list[3:]:
+            self.assertEqual(call.kwargs["timeout_ms"], profiles_api.FREE_GEN_OTHER_READ_MS)
+            self.assertEqual(call.kwargs["negative_grace_ms"], profiles_api.FREE_GEN_OTHER_GRACE_MS)
+        self.assertEqual(gift.call_args.kwargs["timeout_ms"], 2000)
         manager.update_notes.assert_called_once_with("fixture", "không free")
         gift.assert_called_once()
 
@@ -196,7 +302,7 @@ class SignupFreeGenConfirmationTests(unittest.TestCase):
         manager = Mock()
         manager.get_profile.return_value = SimpleNamespace(notes="free gen 2 720p")
         with patch.object(profiles_api, "manager", manager), \
-             patch.object(profiles_api, "read_free_gens", return_value={"count": 1, "quality": "720p"}):
+             patch.object(profiles_api, "read_free_gens", return_value={"count": 0}):
             self.assertIsNone(profiles_api.check_free_gen_full_flow(page, "fixture", confirm_reload=True))
         manager.update_notes.assert_not_called()
 

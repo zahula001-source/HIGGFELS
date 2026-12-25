@@ -44,6 +44,8 @@ def read_root():
     return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-store"})
 
 if __name__ == "__main__":
+    from app.services.console_mode import disable_quick_edit
+    disable_quick_edit()
     print("""
 =================================================
 ║   Antidetect Unlimited V4 - Full Featured      ║

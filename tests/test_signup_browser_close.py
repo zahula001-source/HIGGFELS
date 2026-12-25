@@ -201,6 +201,118 @@ class SignupBrowserCloseTests(unittest.TestCase):
             self.profile.id, keep_open=keep_open, engine="cloakbrowser", manual_open=manual_open,
         )
 
+    def test_sso_callback_reaches_watchdog_without_restarting_microsoft_login(self):
+        class WatchdogReached(BaseException):
+            pass
+
+        self.page.recover_otp = False
+        self.page.url = 'https://higgsfield.ai/auth/sso-callback?rp=%2Fai%2Fvideo'
+        self.api.wait_video_login_state = Mock(return_value=None)
+        self.api.start_higgsfield_microsoft_fallback = Mock(return_value='not_ready')
+        self.start_signup(keep_open=True)
+        real_print = print
+
+        def observe_print(*args, **kwargs):
+            if args and args[0] == 'Handling post-login popups...':
+                raise WatchdogReached()
+            real_print(*args, **kwargs)
+
+        with patch('builtins.print', side_effect=observe_print):
+            with self.assertRaises(WatchdogReached):
+                self.worker()
+        self.api.start_higgsfield_microsoft_fallback.assert_not_called()
+
+    def test_sso_callback_checks_visible_widget_even_without_frames(self):
+        class VerificationReached(BaseException):
+            pass
+
+        self.page.recover_otp = False
+        self.page.url = 'https://higgsfield.ai/auth/sso-callback?rp=%2Fai%2Fvideo'
+        self.api.wait_video_login_state = Mock(return_value=None)
+        original_locator = self.page.locator
+        def locator(selector):
+            result = original_locator(selector)
+            if selector == 'body':
+                result.inner_text = lambda **kwargs: 'Wait just a moment...'
+            return result
+        self.page.locator = locator
+        self.start_signup(keep_open=True)
+        with patch('app.services.stealth.click_full_page_sso_checkbox', side_effect=VerificationReached()) as click:
+            with self.assertRaises(VerificationReached):
+                self.worker()
+        click.assert_called_once_with(self.page)
+
+    def test_sso_callback_detects_challenge_frame_hidden_from_locators(self):
+        class VerificationReached(BaseException):
+            pass
+
+        self.page.recover_otp = False
+        self.page.url = 'https://higgsfield.ai/auth/sso-callback?rp=%2Fai%2Fvideo'
+        self.page.frames = [SimpleNamespace(
+            url='https://challenges.cloudflare.com/cdn-cgi/challenge-platform/widget',
+            frame_element=lambda: SimpleNamespace(is_visible=lambda **kw: True),
+        )]
+        self.api.wait_video_login_state = Mock(return_value=None)
+        self.start_signup(keep_open=True)
+        with patch('app.services.stealth.solve_cloudflare_turnstile', side_effect=VerificationReached()) as solve:
+            with self.assertRaises(VerificationReached):
+                self.worker()
+        solve.assert_called_once_with(self.page, timeout_sec=10)
+
+    def test_sso_callback_handles_clerk_before_nested_turnstile_frame(self):
+        class VerificationReached(BaseException):
+            pass
+
+        self.page.recover_otp = False
+        self.page.url = 'https://higgsfield.ai/auth/sso-callback?rp=%2Fai%2Fvideo'
+        self.api.wait_video_login_state = Mock(return_value=None)
+        original_locator = self.page.locator
+        widget = SimpleNamespace(count=lambda: 1, is_visible=lambda **kw: True,
+                                 bounding_box=lambda: {'x': 100, 'y': 200, 'width': 300, 'height': 60})
+
+        def locator(selector):
+            if selector == '#clerk-captcha':
+                return SimpleNamespace(first=widget)
+            if 'iframe[src*="challenges.cloudflare.com"]' in selector:
+                return SimpleNamespace(count=lambda: 1)
+            return original_locator(selector)
+
+        self.page.locator = locator
+        self.api._handle_login_verification = Mock(side_effect=VerificationReached())
+        self.start_signup(keep_open=True)
+        with patch('app.services.stealth.solve_cloudflare_turnstile') as solve:
+            with self.assertRaises(VerificationReached):
+                self.worker()
+        self.api._handle_login_verification.assert_called_once_with(self.page)
+        solve.assert_not_called()
+
+    def test_sso_callback_with_genjutsu_redirect_waits_for_late_widget(self):
+        class VerificationReached(BaseException):
+            pass
+
+        self.page.recover_otp = False
+        self.page.url = ('https://higgsfield.ai/auth/sso-callback?'
+                         'rp=%2Fai%2Fvideo%3Fmodel%3Dgenjutsu')
+        self.page.reload = Mock()
+        self.api.wait_video_login_state = Mock(return_value=None)
+        self.api._has_visible_clerk_verification = Mock(side_effect=[False, True])
+        self.api._handle_login_verification = Mock(side_effect=VerificationReached())
+        self.start_signup(keep_open=True)
+        with patch('app.services.stealth.solve_cloudflare_turnstile', return_value=False):
+            with self.assertRaises(VerificationReached):
+                self.worker()
+        # Only the initial probe is allowed; do not treat the callback's
+        # redirect query as a video page or reload it before the widget appears.
+        self.api.wait_video_login_state.assert_called_once()
+        self.page.reload.assert_not_called()
+        self.api._handle_login_verification.assert_called_once_with(self.page)
+
+    def test_sso_callback_recognition_rejects_other_hosts(self):
+        self.assertTrue(self.api._is_higgsfield_sso_callback(
+            'https://higgsfield.ai/auth/sso-callback?rp=%2Fai%2Fvideo'))
+        self.assertFalse(self.api._is_higgsfield_sso_callback(
+            'https://example.com/auth/sso-callback'))
+
     def test_microsoft_fido_security_key_url_is_detected(self):
         self.assertTrue(self.api._is_microsoft_security_key_challenge(
             "https://login.microsoft.com/consumers/fido/create?mkt=vi-VN"
@@ -433,13 +545,57 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.api.fetch_roundcube_messages.assert_called_once()
         self.api.read_code_in_fviainboxes_tab.assert_called_once()
         self.assertEqual(self.api.read_free_gens.call_args_list[0].kwargs["timeout_ms"], self.api.FREE_GEN_AUTO_FIRST_WAIT_MS)
-        self.assertEqual(self.api.read_free_gens.call_args.kwargs["timeout_ms"], self.api.FREE_GEN_AUTO_RETRY_WAIT_MS)
-        self.assertEqual(self.api.read_free_gens.call_args.kwargs["negative_grace_ms"], self.api.FREE_GEN_AUTO_NEGATIVE_GRACE_MS)
+        self.assertEqual(self.api.read_free_gens.call_count, 1)
+        self.assertEqual(self.api.read_free_gens.call_args.kwargs["negative_grace_ms"], self.api.FREE_GEN_GENJUTSU_NEGATIVE_GRACE_MS)
         self.assertIn("123456", self.page.filled)
         self.assertEqual(self.profile.notes, "free gen 1 480p")
         self.close_profile.assert_called_once_with(self.profile.id)
         self.playwright.stop.assert_called_once()
         self.assertIn("Đã đóng Chrome", self.output.getvalue())
+
+    def test_microsoft_signin_identifier_is_handled_before_recovery_mailbox(self):
+        original_locator = self.page.locator
+        original_wait = self.page.wait_for_timeout
+        events = []
+        self.page.recover_otp = False
+        self.page.stage = "initial"
+
+        class SigninLocator(RecoveryLocator):
+            def count(inner):
+                return 1
+            def input_value(inner, **kwargs):
+                return ""
+            def fill(inner, value, **kwargs):
+                events.append("email")
+            def press(inner, key, **kwargs):
+                pass
+            def click(inner, **kwargs):
+                if "#idSIButton9" in inner.selector:
+                    events.append("next")
+                    inner.page.stage = "done"
+                    inner.page.url = VIDEO_URL
+
+        def locator(selector):
+            if self.page.stage == "signin" and (
+                '#i0116:not' in selector or '#idSIButton9' in selector
+            ):
+                return SigninLocator(self.page, selector)
+            return original_locator(selector)
+
+        def wait(ms):
+            if ms == 800 and self.page.stage == "initial":
+                self.page.stage = "signin"
+                self.page.url = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+            else:
+                original_wait(ms)
+
+        self.page.locator = locator
+        self.page.wait_for_timeout = wait
+        self.api.fetch_roundcube_messages.side_effect = lambda *args, **kwargs: events.append("mailbox")
+        self.start_signup(keep_open=True)
+        self.run_worker()
+        self.assertEqual(events[:2], ["email", "next"])
+        self.assertNotIn("mailbox", events)
 
     def test_password_unavailable_chooses_recovery_then_processes_otp(self):
         self.page.recover_otp = False
@@ -485,7 +641,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.close_profile.assert_not_called()
         self.assertIn("theo yêu cầu", self.output.getvalue())
 
-    def test_seedance_offer_after_both_models_miss_and_closes_chrome(self):
+    def test_seedance_offer_after_all_models_miss_and_closes_chrome(self):
         self.api.has_seedance_free_seconds_offer.return_value = True
         self.api.read_free_gens.return_value = None
         self.page.goto = Mock(wraps=self.page.goto)
@@ -496,7 +652,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.api.has_seedance_free_seconds_offer.assert_called_once_with(
             self.page, timeout_ms=self.api.FREE_GEN_OFFER_WAIT_MS,
         )
-        self.assertEqual(self.api.read_free_gens.call_count, 6)
+        self.assertEqual(self.api.read_free_gens.call_count, 5)
         self.assertEqual(self.page.goto.call_args_list[-1].args[0], VIDEO_URL)
         self.assertEqual(self.profile.notes, "seedance 2.5-60s")
         self.close_profile.assert_called_once_with(self.profile.id)
@@ -506,11 +662,9 @@ class SignupBrowserCloseTests(unittest.TestCase):
         attempted = []
 
         def read_code(*args, exclude_codes, **kwargs):
-            self.assertEqual(exclude_codes - {""}, set(attempted))
-            self.assertIs(kwargs["return_to"], self.page)
-            return codes[len(attempted)]
+            return codes[min(len(attempted), len(codes) - 1)]
 
-        def auto_submit(page, code, first_visible):
+        def auto_submit(page, code, first_visible, **kwargs):
             self.close_profile.assert_not_called()
             attempted.append(code)
             page.stage = "rejected"
@@ -522,9 +676,131 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.run_worker()
 
         self.assertEqual(attempted, codes)
-        self.assertEqual(self.page.retry_events, ["wait", "wait", "choose verification", "wait", "back"] * 4 + ["wait"])
+        self.assertEqual(self.page.retry_events.count("back"), 2)
         self.close_profile.assert_called_once_with(self.profile.id)
         self.assertIn("mã sai quá 4 lần", self.profile.notes)
+
+    def test_rejected_code_retries_latest_on_same_page_before_recovery(self):
+        for retry_code in ("222222", "111111"):
+            with self.subTest(retry_code=retry_code):
+                attempted = []
+                events = []
+                self.page.stage = "initial"
+                self.page.url = VIDEO_URL
+                self.page.retry_events.clear()
+                self.output = io.StringIO()
+
+                def read_code(*args, **kwargs):
+                    events.append(("read", kwargs, self.page.stage))
+                    return "111111" if len(events) == 1 else retry_code
+
+                def submit(page, code, first_visible, **kwargs):
+                    attempted.append((code, kwargs.get("force_reenter", False)))
+                    page.stage = "rejected" if len(attempted) == 1 else "done"
+                    if page.stage == "done":
+                        page.url = VIDEO_URL
+                    return True
+
+                self.api.read_code_in_fviainboxes_tab.side_effect = read_code
+                self.api.fill_and_submit_otp = submit
+                self.start_signup(keep_open=True)
+                self.run_worker()
+                self.assertEqual(attempted, [("111111", False), (retry_code, True)])
+                self.assertEqual(events[1][2], "rejected")
+                self.assertTrue(events[1][1]["refresh"])
+                self.assertIs(events[1][1]["return_to"], self.page)
+                self.assertNotIn("111111", events[1][1]["exclude_codes"])
+                self.assertNotIn("back", self.page.retry_events)
+
+    def test_retry_failure_or_missing_code_returns_to_recovery_email(self):
+        for retry_code in ("222222", None):
+            with self.subTest(retry_code=retry_code):
+                attempts = []
+                reads = []
+                self.page.stage = "initial"
+                self.page.url = VIDEO_URL
+                self.page.retry_events.clear()
+                self.page.filled.clear()
+                self.output = io.StringIO()
+
+                def read_code(*args, **kwargs):
+                    reads.append((self.page.stage, list(self.page.retry_events)))
+                    return ("111111", retry_code, "333333")[min(len(reads) - 1, 2)]
+
+                def submit(page, code, first_visible, **kwargs):
+                    attempts.append(code)
+                    page.stage = "done" if code == "333333" else "rejected"
+                    if page.stage == "done":
+                        page.url = VIDEO_URL
+                    return True
+
+                self.api.read_code_in_fviainboxes_tab.side_effect = read_code
+                self.api.fill_and_submit_otp = submit
+                self.start_signup(keep_open=True)
+                self.run_worker()
+                self.assertEqual(attempts, ["111111"] + ([retry_code] if retry_code else []) + ["333333"])
+                self.assertEqual(reads[1][0], "rejected")
+                self.assertNotIn("back", reads[1][1])
+                self.assertIn("back", reads[2][1])
+                self.assertEqual(self.page.filled.count("backup@fviainboxes.com"), 2)
+
+    def test_page_changed_during_mailbox_refresh_does_not_submit_or_go_back(self):
+        attempts = []
+
+        def read_code(*args, **kwargs):
+            if attempts:
+                self.page.stage = "done"
+                self.page.url = VIDEO_URL
+                return "222222"
+            return "111111"
+
+        def submit(page, code, first_visible, **kwargs):
+            attempts.append(code)
+            page.stage = "rejected"
+            return True
+
+        self.api.read_code_in_fviainboxes_tab.side_effect = read_code
+        self.api.fill_and_submit_otp = submit
+        self.start_signup(keep_open=True)
+        self.run_worker()
+        self.assertEqual(attempts, ["111111"])
+        self.assertNotIn("back", self.page.retry_events)
+
+    def test_retry_latest_uses_smail_or_roundcube_for_other_mailboxes(self):
+        for mailbox in ("smail", "roundcube"):
+            with self.subTest(mailbox=mailbox):
+                Path(self.profile.user_data_dir, "ms_account.txt").write_text(
+                    "primary@example.com|password|refresh|client|backup@example.com|secret", encoding="utf-8"
+                )
+                self.page.stage = "initial"
+                self.page.url = VIDEO_URL
+                self.page.retry_events.clear()
+                self.output = io.StringIO()
+                attempts = []
+                if mailbox == "smail":
+                    self.api.fetch_roundcube_messages = Mock(side_effect=self.api.MailboxAccessDenied("denied"))
+                    self.api.read_code_in_smail_tab = Mock(side_effect=["111111", "222222"])
+                else:
+                    self.api.fetch_roundcube_messages = Mock(side_effect=[
+                        ({"old"}, None), ({"old", "new"}, "111111"), ({"old", "new", "latest"}, "222222")
+                    ])
+
+                def submit(page, code, first_visible, **kwargs):
+                    attempts.append(code)
+                    page.stage = "rejected" if len(attempts) == 1 else "done"
+                    if page.stage == "done":
+                        page.url = VIDEO_URL
+                    return True
+
+                self.api.fill_and_submit_otp = submit
+                self.start_signup(keep_open=True)
+                self.run_worker()
+                self.assertEqual(attempts, ["111111", "222222"])
+                self.assertNotIn("back", self.page.retry_events)
+                if mailbox == "smail":
+                    self.assertTrue(self.api.read_code_in_smail_tab.call_args.kwargs["refresh"])
+                else:
+                    self.assertEqual(self.api.fetch_roundcube_messages.call_args.kwargs["timeout"], 15)
 
     def test_new_close_request_applies_to_already_running_signup(self):
         self.start_signup(keep_open=True)
@@ -551,11 +827,11 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.api.read_free_gens.return_value = None
         self.start_signup(keep_open=False)
         self.run_worker()
-        self.assertEqual(self.api.read_free_gens.call_count, 6)
-        self.assertEqual(self.profile.notes, "")
+        self.assertEqual(self.api.read_free_gens.call_count, 5)
+        self.assertEqual(self.profile.notes, "không free")
         self.close_profile.assert_called_once_with(self.profile.id)
 
-    def test_check_free_gen_falls_back_to_genjutsu_lite(self):
+    def test_check_free_gen_falls_back_to_happy_wan(self):
         self.page.recover_otp = False
         self.api.has_seedance_free_seconds_offer.return_value = True
         self.api.read_free_gens.side_effect = [
@@ -563,14 +839,15 @@ class SignupBrowserCloseTests(unittest.TestCase):
             None,
             None,
             {"count": 1, "enabled": True, "disabled": False},
-            {"count": 1, "enabled": True, "disabled": False}
+            {"count": 1, "enabled": True, "disabled": False},
+            {"count": 0}, {"count": 0}, {"count": 0}, {"count": 0}
         ]
         self.api.read_quality = Mock(return_value="720p")
         self.start_signup(keep_open=False)
         self.run_worker()
-        self.assertEqual(self.api.read_free_gens.call_count, 5)
+        self.assertEqual(self.api.read_free_gens.call_count, 4)
         self.api.has_seedance_free_seconds_offer.assert_not_called()
-        self.assertEqual(self.profile.notes, "free gen 1 720p lite")
+        self.assertEqual(self.profile.notes, "free gen 1 720p happy-wan")
         self.close_profile.assert_called_once_with(self.profile.id)
 
     def test_homepage_login_stall_retries_then_keeps_automatic_session_open(self):
@@ -589,28 +866,28 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.close_profile.assert_not_called()
         self.playwright.stop.assert_not_called()
 
-    def test_manual_open_stops_at_first_free_gen_and_keeps_chrome(self):
+    def test_manual_open_checks_all_models_and_keeps_chrome(self):
         self.page.recover_otp = False
         self.page.reload = Mock()
         self.start_signup(manual_open=True)
         self.run_worker()
-        self.assertEqual(self.api.read_free_gens.call_count, 1)
-        self.assertEqual(self.api.read_free_gens.call_args.kwargs["timeout_ms"], 12000)
+        self.assertEqual(self.api.read_free_gens.call_count, 4)
+        self.assertEqual(self.api.read_free_gens.call_args_list[0].kwargs["timeout_ms"], 12000)
         self.assertEqual(self.page.url, VIDEO_URL)
         self.assertEqual(self.profile.notes, "free gen 1 480p")
         self.page.reload.assert_not_called()
         self.close_profile.assert_not_called()
         self.playwright.stop.assert_not_called()
 
-    def test_manual_open_missing_switch_preserves_tag_without_reload_or_close(self):
+    def test_manual_open_missing_switch_tags_no_free_without_close(self):
         self.page.recover_otp = False
         self.page.reload = Mock()
         self.profile.notes = "existing tag"
         self.api.read_free_gens.return_value = None
         self.start_signup(manual_open=True)
         self.run_worker()
-        self.assertEqual(self.api.read_free_gens.call_count, 4)
-        self.assertEqual(self.page.reload.call_count, 2)
+        self.assertEqual(self.api.read_free_gens.call_count, 7)
+        self.assertEqual(self.page.reload.call_count, 3)
         self.assertEqual(self.profile.notes, "không free")
         self.close_profile.assert_not_called()
         self.playwright.stop.assert_not_called()
@@ -618,7 +895,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
     def test_manual_open_returns_to_genjutsu_for_first_check(self):
         self.page.recover_otp = False
         self.page.reload = Mock()
-        self.page.goto = Mock()
+        self.page.goto = Mock(wraps=self.page.goto)
 
         def leave_video(*args, **kwargs):
             self.page.url = "https://higgsfield.ai/ai/video?model=other"
@@ -627,8 +904,11 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.page.wait_for_url = leave_video
         self.start_signup(manual_open=True)
         self.run_worker()
-        self.assertEqual(self.api.read_free_gens.call_count, 1)
-        self.assertEqual([call.args[0] for call in self.page.goto.call_args_list], [VIDEO_URL])
+        self.assertEqual(self.api.read_free_gens.call_count, 4)
+        self.assertEqual([call.args[0] for call in self.page.goto.call_args_list], [
+            VIDEO_URL, "https://higgsfield.ai/ai/video?model=happy-wan",
+            "https://higgsfield.ai/ai/video?model=kling_4_5_preview", VIDEO_URL,
+        ])
         self.page.reload.assert_not_called()
         self.close_profile.assert_not_called()
 
@@ -656,7 +936,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
             self.start_signup(keep_open=False)
         self.run_worker()
         self.thread.start.assert_called_once()
-        self.assertEqual(self.api.read_free_gens.call_count, 1)
+        self.assertEqual(self.api.read_free_gens.call_count, 4)
         self.close_profile.assert_not_called()
 
     def test_manual_open_check_error_still_keeps_chrome(self):
@@ -720,7 +1000,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.assertTrue(req.keep_open_after_check)
         self.start_signup(keep_open=False)
         self.run_worker()
-        self.assertEqual(self.api.read_free_gens.call_count, 2)
+        self.assertEqual(self.api.read_free_gens.call_count, 8)
         self.close_profile.assert_not_called()
 
     def test_manual_session_protection_expires_for_a_different_runner(self):
@@ -739,7 +1019,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.start_signup(manual_open=True)
         self.run_worker()
         self.page.close.assert_not_called()
-        self.assertEqual([call.args[0] for call in self.api.read_free_gens.call_args_list], [second_page])
+        self.assertEqual([call.args[0] for call in self.api.read_free_gens.call_args_list], [second_page] * 4)
         self.close_profile.assert_not_called()
 
     def test_regular_signup_still_closes_old_tab_when_switching(self):
@@ -823,6 +1103,47 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.assertIn('Đã mở đăng nhập Microsoft bằng phiên hiện tại.', self.output.getvalue())
         self.assertNotIn('Sign up did not open Microsoft sign-in', self.output.getvalue())
 
+    def test_logged_out_video_restarts_login_then_resumes_recovery(self):
+        self.page.recover_otp = False
+        self.api.wait_video_login_state.side_effect = [True, False, True, True]
+        self.api.video_login_state = Mock(return_value=False)
+
+        def restart(page, context):
+            page.url = 'https://account.live.com/proofs/Verify'
+            page.stage = 'proof'
+            return page, 'navigated'
+
+        self.api.restart_higgsfield_login = Mock(side_effect=restart)
+        self.start_signup(keep_open=False)
+        self.run_worker()
+        self.api.restart_higgsfield_login.assert_called_once_with(self.page, self.context)
+        self.assertIn('backup@fviainboxes.com', self.page.filled)
+        self.assertEqual(self.profile.notes, 'free gen 1 480p')
+        self.assertNotIn('tải lại trang video', self.output.getvalue())
+
+    def test_relogin_continues_when_higgsfield_signin_tab_loads_slowly(self):
+        self.page.recover_otp = False
+        self.api.wait_video_login_state.side_effect = [True, False, True, True]
+        self.api.video_login_state = Mock(return_value=False)
+        attempts = []
+
+        def restart(page, context):
+            attempts.append(page.url)
+            if len(attempts) == 1:
+                page.url = 'https://higgsfield.ai/auth/sign-in'
+                return page, 'waiting'
+            page.url = 'https://account.live.com/proofs/Verify'
+            page.stage = 'proof'
+            return page, 'navigated'
+
+        self.api.restart_higgsfield_login = Mock(side_effect=restart)
+        self.start_signup(keep_open=False)
+        self.run_worker()
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[1], 'https://higgsfield.ai/auth/sign-in')
+        self.assertIn('backup@fviainboxes.com', self.page.filled)
+        self.assertEqual(self.profile.notes, 'free gen 1 480p')
+
     def test_unfinished_video_stops_reloading_after_one_retry(self):
         self.page.recover_otp = False
         self.page.reload = Mock()
@@ -841,6 +1162,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.page.goto = Mock(wraps=self.page.goto)
 
         def answer_quiz(page, state):
+            self.page.goto.assert_not_called()
             page.url = VIDEO_URL
             return True
 
@@ -998,6 +1320,15 @@ class ImmediateFreeGenReadTests(unittest.TestCase):
         self.assertEqual(len(filled_digits), 6)
         self.assertEqual(filled_digits, [(0, "8"), (1, "9"), (2, "2"), (3, "0"), (4, "7"), (5, "3")])
         # Verify submit button was clicked
+        submit_btn.click.assert_called_once()
+
+        # Microsoft can keep the rejected digits. Retrying the same latest
+        # code must clear and enter every digit again, not just click submit.
+        filled_digits.clear()
+        submit_btn.click.reset_mock()
+        self.assertTrue(fill_and_submit_otp(page, "892073", force_reenter=True))
+        self.assertEqual(filled_digits[:6], [(i, "") for i in range(6)])
+        self.assertEqual(filled_digits[6:], [(0, "8"), (1, "9"), (2, "2"), (3, "0"), (4, "7"), (5, "3")])
         submit_btn.click.assert_called_once()
 
     def test_fill_and_submit_otp_single_input(self):

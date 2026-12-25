@@ -1105,7 +1105,7 @@ def click_human_like(page, target) -> bool:
         return False
 
 
-def fill_and_submit_otp(page, otp_code: str, first_visible_func=None) -> bool:
+def fill_and_submit_otp(page, otp_code: str, first_visible_func=None, *, force_reenter: bool = False) -> bool:
     """Điền mã OTP vào trang Microsoft (hỗ trợ cả ô đơn lẻ và nhiều ô rời rạc Fluent UI: codeEntry-0..5)
     và bấm nút xác nhận / Tiếp theo hoặc Enter.
     """
@@ -1129,6 +1129,14 @@ def fill_and_submit_otp(page, otp_code: str, first_visible_func=None) -> bool:
 
     if seg_count >= 4:
         print(f"Watchdog: detected {seg_count} segmented OTP inputs, filling code...")
+        if force_reenter:
+            # A rejected form can retain all digits. Clear them so re-entering
+            # the same latest code dispatches input events and submits again.
+            try:
+                for i in range(seg_count):
+                    segmented_inputs.nth(i).fill("", timeout=1000)
+            except Exception:
+                return False
         # Type each digit through the focused inputs so Microsoft's normal
         # keyboard handlers receive the same events as a user entry.
         for i, digit in enumerate(code_digits):

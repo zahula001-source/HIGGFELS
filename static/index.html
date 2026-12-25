@@ -2415,31 +2415,21 @@
       const infoEl = document.getElementById('f_quick_paste_info');
       if (infoEl) infoEl.innerHTML = `⏳ Đang tạo ${lines.length} profiles...`;
 
-      let created = 0;
+      let created = 0, skipped = 0, failed = 0;
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i].trim();
         if (!line) continue;
         const parts = line.split('|');
         const nameFromEmail = parts[0] && parts[0].includes('@') ? parts[0].trim() : `Profile Batch ${Date.now()}-${i}`;
         const profileName = nameFromEmail;
-        const payload = { name: profileName, os, browser: 'chromium', proxy, notes, fingerprint_preset: preset };
+        const payload = { name: profileName, os, browser: 'chromium', proxy, notes, fingerprint_preset: preset, ms_account: line };
         try {
           const res = await fetch("/api/profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-          if (!res.ok) throw new Error(await res.text());
-          const profile = await res.json();
-          // Lưu ms_account
-          if (line && profile.id) {
-            try {
-              await fetch(`/api/profiles/${profile.id}/set-ms-account`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ raw: line })
-              });
-            } catch (e) { console.warn("save ms_account err:", e); }
-          }
+          if (res.status === 409) { skipped++; continue; }
+          if (!res.ok) throw new Error((await res.json()).detail || 'Không tạo được profile');
           created++;
-          if (infoEl) infoEl.innerHTML = `⏳ Đã tạo ${created}/${lines.length} profiles...`;
-        } catch (e) { console.warn("create profile err:", e); }
+          if (infoEl) infoEl.textContent = `⏳ Đã tạo ${created}, bỏ qua ${skipped}/${lines.length} tài khoản...`;
+        } catch (e) { failed++; console.warn("create profile err:", e); }
       }
 
       closeModal();
@@ -2448,7 +2438,7 @@
       document.getElementById("f_notes").value = "";
       document.getElementById("f_quick_paste").value = "";
       await loadProfiles();
-      alert(`✅ Đã tạo thành công ${created} profiles!`);
+      alert(`✅ Đã tạo ${created} profile.\n⏭️ Bỏ qua ${skipped} tài khoản đã có.` + (failed ? `\n❌ Không tạo được ${failed} tài khoản.` : ''));
     }
 
     async function createProfile() {
@@ -2460,22 +2450,13 @@
       const preset = document.getElementById("f_preset").value == "true";
       let proxy = parseProxyInput(proxyRaw);
       if (proxyRaw && !proxy) { alert("Proxy sai format. Dung ip:port hoac ip:port:user:pass"); return; }
-      const payload = { name, os, browser, proxy, notes, fingerprint_preset: preset };
+      const quickPasteContent = (document.getElementById("f_quick_paste")?.value || "")
+        .split(/\r?\n/).map(line => line.trim()).find(Boolean) || "";
+      const payload = { name, os, browser, proxy, notes, fingerprint_preset: preset, ms_account: quickPasteContent || null };
       try {
         const res = await fetch("/api/profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-        if (!res.ok) throw new Error(await res.text());
+        if (!res.ok) throw new Error((await res.json()).detail || 'Không tạo được profile');
         const profile = await res.json();
-
-        const quickPasteContent = document.getElementById("f_quick_paste") ? document.getElementById("f_quick_paste").value.trim() : "";
-        if (quickPasteContent && profile.id) {
-          try {
-            await fetch(`/api/profiles/${profile.id}/set-ms-account`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ raw: quickPasteContent })
-            });
-          } catch (e) { console.warn("Failed to save ms_account:", e); }
-        }
 
         closeModal();
         document.getElementById("f_name").value = ""; document.getElementById("f_proxy").value = ""; document.getElementById("f_notes").value = "";
@@ -2823,6 +2804,9 @@
         label = `⚪ Chưa check`;
         badgeStyle = 'background:#1e293b; color:#64748b; border:1px solid #334155;';
       }
+
+      if (isFree && n.includes('happy-wan')) label += ' · Happy Wan';
+      else if (isFree && n.includes('kling_4_5_preview')) label += ' · Kling';
 
       return { is720, is480, isLite, cre, typeKey, label, badgeStyle, raw };
     }
@@ -4537,6 +4521,16 @@
         const is720 = /720\s*p?/.test(n);
         const is480 = /480\s*p?/.test(n);
         const isLite = n.includes('lite');
+
+        // The allowance was found on a different model, not Genjutsu.
+        if (n.includes('happy-wan') || n.includes('kling_4_5_preview')) {
+          const model = n.includes('happy-wan') ? 'Happy Wan' : 'Kling';
+          return {
+            groupKey: 'free', subOrder: 3, emoji: '🟢',
+            noteBadge: `Free Gen ${model}${is720 ? ' 720p' : is480 ? ' 480p' : ''}`,
+            style: 'color: #22c55e;'
+          };
+        }
 
         if (is720) {
           if (isLite) {
