@@ -157,6 +157,25 @@ def _visible_turnstile_box(element):
         return None
 
 
+def turnstile_checkbox_offset(width: float) -> float:
+    """Return the checkbox x-offset for normal and compact Turnstile widgets.
+
+    The SSO/Clerk callback can expose only the left part of a compact widget
+    (roughly 40-90 CSS pixels wide).  The normal 28-36px offset then lands to
+    the right of its checkbox.  Keep the established offset for the normal
+    widget and scale the compact one to its visible width.
+    """
+    try:
+        width = float(width or 0)
+    except (TypeError, ValueError):
+        width = 0.0
+    if width <= 0:
+        return 8.0
+    if width < 100:
+        return min(max(width * 0.45, 10.0), max(2.0, width - 2.0))
+    return 45.0
+
+
 def _find_sso_checkbox_in_image(image):
     """Locate the bordered dark challenge widget within a screenshot."""
     image = image.convert("L")
@@ -365,8 +384,10 @@ def solve_cloudflare_turnstile(page: Any, timeout_sec: int = 15) -> bool:
                 page.wait_for_timeout(500)
             continue
 
-        # Checkbox chuan cua Turnstile nam o goc trai widget (x + 28..36px, y + height / 2)
-        target_offset = min(random.uniform(28, 36), max(2, box.get("width", 0) - 2))
+        # Checkbox chuan cua Turnstile nam o goc trai widget.  Compact SSO
+        # widgets need a proportional offset because their visible iframe can
+        # be only 40-90px wide.
+        target_offset = turnstile_checkbox_offset(box.get("width", 0))
         target_x = box["x"] + target_offset
         target_y = box["y"] + (box["height"] / 2.0) + random.uniform(-3, 3)
 

@@ -195,9 +195,11 @@ def _handle_login_verification(page) -> bool:
         if wrapper.count() and wrapper.is_visible(timeout=300):
             box = wrapper.bounding_box()
             if box and box.get('width', 0) > 0 and box.get('height', 0) > 0:
-                # Keep the original 45px offset for the normal widget, but
-                # keep the click inside the compact callback frame as well.
-                offset_x = min(45, max(8, box['width'] * 0.2))
+                # Keep the original offset for the normal widget, but scale
+                # the click for the compact callback frame used on some
+                # machines/browser zoom levels.
+                from app.services.stealth import turnstile_checkbox_offset
+                offset_x = turnstile_checkbox_offset(box['width'])
                 page.mouse.move(box['x'] + offset_x, box['y'] + box['height'] / 2)
                 page.wait_for_timeout(300)
                 page.mouse.down()

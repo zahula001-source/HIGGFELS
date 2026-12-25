@@ -8,6 +8,7 @@ from app.services.stealth import (
     human_mouse_move,
     solve_cloudflare_turnstile,
     _visible_turnstile_box,
+    turnstile_checkbox_offset,
     _find_sso_checkbox_in_image,
     click_full_page_sso_checkbox,
 )
@@ -41,6 +42,11 @@ class TurnstileStealthTests(unittest.TestCase):
         hidden = SimpleNamespace(is_visible=lambda **kwargs: False)
         self.assertIsNone(_visible_turnstile_box(tiny))
         self.assertIsNone(_visible_turnstile_box(hidden))
+
+    def test_compact_turnstile_uses_scaled_checkbox_offset(self):
+        self.assertEqual(turnstile_checkbox_offset(300), 45.0)
+        self.assertAlmostEqual(turnstile_checkbox_offset(46), 20.7)
+        self.assertAlmostEqual(turnstile_checkbox_offset(60), 27.0)
 
     def test_finds_only_checkbox_in_bordered_challenge_widget(self):
         from PIL import Image, ImageDraw
