@@ -69,9 +69,11 @@ class TurnstileStealthTests(unittest.TestCase):
         click = Mock()
         page = SimpleNamespace(screenshot=lambda **kw: data.getvalue(),
                                viewport_size={'width': 400, 'height': 300},
-                               mouse=SimpleNamespace(click=click))
+                               mouse=SimpleNamespace(click=click),
+                               bring_to_front=Mock(), wait_for_timeout=Mock())
         self.assertTrue(click_full_page_sso_checkbox(page))
         click.assert_called_once_with(120, 176, delay=100)
+        page.bring_to_front.assert_called_once()
 
     def test_visual_click_uses_window_dimensions_when_viewport_is_unset(self):
         from io import BytesIO

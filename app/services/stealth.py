@@ -258,7 +258,18 @@ def click_full_page_sso_checkbox(page: Any) -> bool:
     try:
         from io import BytesIO
         from PIL import Image
-        screenshot = page.screenshot(type="png", timeout=3000)
+        # A callback tab may be backgrounded when two profiles are running.
+        # Bring it forward before taking the screenshot/clicking so Chromium
+        # paints the same challenge frame that the mouse event targets.
+        try:
+            page.bring_to_front()
+        except Exception:
+            pass
+        try:
+            page.wait_for_timeout(150)
+        except Exception:
+            pass
+        screenshot = page.screenshot(type="png", timeout=3000, animations="disabled")
         image = Image.open(BytesIO(screenshot))
         point = _find_sso_checkbox_in_image(image)
         if not point:
