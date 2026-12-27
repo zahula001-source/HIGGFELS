@@ -348,6 +348,49 @@
     #profileProxyDialog::backdrop { background: rgba(0, 0, 0, .65); }
     #removeProfileProxy[hidden] { display: none; }
 
+    #j2ProxyDialog .j2-toggle {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-height: 64px;
+      padding: 10px 14px;
+      margin: 14px 0 4px;
+      border: 1px solid #475569;
+      border-radius: 10px;
+      background: #1e293b;
+      cursor: pointer;
+      text-transform: none;
+    }
+    .j2-toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+    .j2-toggle-track {
+      position: relative;
+      flex: 0 0 56px;
+      height: 32px;
+      border-radius: 999px;
+      background: #64748b;
+      transition: background .2s;
+    }
+    .j2-toggle-track::after {
+      content: '';
+      position: absolute;
+      top: 4px;
+      left: 4px;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: #fff;
+      transition: transform .2s;
+    }
+    .j2-toggle input:checked + .j2-toggle-track { background: #059669; }
+    .j2-toggle input:checked + .j2-toggle-track::after { transform: translateX(24px); }
+    .j2-toggle input:focus-visible + .j2-toggle-track { outline: 3px solid #7dd3fc; outline-offset: 3px; }
+    .j2-toggle-copy { display: flex; flex-direction: column; gap: 3px; color: #e2e8f0; font-size: 14px; }
+    .j2-toggle-copy small { color: #cbd5e1; font-size: 12px; }
+    .j2-toggle-on { display: none; color: #6ee7b7; }
+    .j2-toggle-off { color: #cbd5e1; }
+    .j2-toggle input:checked ~ .j2-toggle-copy .j2-toggle-on { display: inline; }
+    .j2-toggle input:checked ~ .j2-toggle-copy .j2-toggle-off { display: none; }
+
     .card-infos {
       display: flex;
       gap: 12px;
@@ -634,10 +677,19 @@
     .profile-picker-trigger span { flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left; }
     .profile-picker-panel {
       position:absolute;z-index:110;left:0;top:calc(100% + 4px);width:min(380px,85vw);
-      background:#151a27;border:1px solid #374151;border-radius:8px;padding:7px;box-shadow:0 8px 20px #0008;
+      box-sizing:border-box;background:#151a27;border:1px solid #475569;border-radius:12px;padding:10px;box-shadow:0 12px 30px #000a;
     }
     .profile-picker-panel input, .profile-picker-panel select { width:100%; }
-    .profile-picker-panel select { margin-top:5px;padding:2px;height:min(240px,38vh); }
+    .profile-picker-groups { display:flex;flex-wrap:wrap;gap:5px;margin:8px 0; }
+    .profile-picker-group {
+      padding:5px 8px;border:1px solid #34435b;border-radius:7px;background:#1e293b;
+      color:#cbd5e1;font-size:11px;line-height:1.3;cursor:pointer;
+    }
+    .profile-picker-group:hover { border-color:#818cf8;color:#fff; }
+    .profile-picker-group[aria-pressed="true"] { background:#3730a3;border-color:#818cf8;color:#fff; }
+    .profile-picker-group:focus-visible { outline:2px solid #a5b4fc;outline-offset:2px; }
+    .profile-picker-count { color:#94a3b8;font-size:11px;margin:2px 1px 5px; }
+    .profile-picker-panel select { padding:3px;height:min(210px,32vh); }
     .profile-picker-panel option { padding:4px; }
     .profile-picker-empty { padding:8px;font-size:12px;color:#94a3b8; }
     .video-profile-controls {
@@ -822,15 +874,6 @@
 
         <div
           style="display:flex; align-items:center; gap:6px; border:1px solid #334155; padding: 4px 8px; border-radius: 6px; background: #1e293b;">
-          <input type="checkbox" id="globalDisableAlgoData" onchange="updateBackendConfig()" style="cursor:pointer;">
-          <label for="globalDisableAlgoData"
-            style="font-size:12px; cursor:pointer; color:#a78bfa; font-weight:bold; margin:0;"
-            title="Tắt proxy xoay. Sinh IP tắt: Chrome dùng kết nối trực tiếp. Sinh IP bật: chỉ dùng 1ClickVPN.">Tắt
-            Proxy Xoay</label>
-        </div>
-
-        <div
-          style="display:flex; align-items:center; gap:6px; border:1px solid #334155; padding: 4px 8px; border-radius: 6px; background: #1e293b;">
           <input type="checkbox" id="globalGenerateIp" checked onchange="onGenerateIpChange(this); saveUIState()"
             style="cursor:pointer;">
           <label for="globalGenerateIp"
@@ -838,6 +881,8 @@
             title="Trước khi Tạo Video hoặc Tạo acc + login, tự chọn IP ngẫu nhiên trong 1ClickVPN/UrbanVPN">🌐 Sinh IP
             EXTVPN</label>
         </div>
+
+        <button type="button" class="btn btn-ghost" style="border-color:#10b981;color:#6ee7b7;font-size:12px;" onclick="openJ2Proxy()">🌐 J2Proxy / Xoay IP</button>
 
         <div
           style="display:flex; align-items:center; gap:6px; border:1px solid #334155; padding: 4px 8px; border-radius: 6px; background: #1e293b;">
@@ -997,6 +1042,7 @@
               <button type="button" role="menuitemradio" data-signup-limit="1" onclick="setSignupConcurrency(1)" class="btn btn-ghost" style="width:100%;padding:7px;text-align:left;">Tạo 1:1 — 1 tài khoản</button>
               <button type="button" role="menuitemradio" data-signup-limit="2" onclick="setSignupConcurrency(2)" class="btn btn-ghost" style="width:100%;padding:7px;text-align:left;">Tạo 2:2 — 2 tài khoản</button>
               <button type="button" role="menuitemradio" data-signup-limit="3" onclick="setSignupConcurrency(3)" class="btn btn-ghost" style="width:100%;padding:7px;text-align:left;">Tạo 3:3 — 3 tài khoản</button>
+              <button type="button" role="menuitemradio" data-signup-limit="4" onclick="setSignupConcurrency(4)" class="btn btn-ghost" style="width:100%;padding:7px;text-align:left;">Tạo 4:4 — 4 tài khoản</button>
               <div style="padding:6px;color:#cbd5e1;font-size:10px;line-height:1.4;">HMA đổi IP toàn máy, các cửa sổ có thể bị ảnh hưởng cùng lúc.</div>
             </div>
           </div>
@@ -1036,15 +1082,21 @@
             style="color:#fbbf24;border-color:#d97706;">⏳ Đang tạo video</button>
           <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="done" onclick="setProfileTag('done')"
             style="color:#c084fc;border-color:#7c3aed;">✅ Đã ra video</button>
-          <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="free720" onclick="setProfileTag('free720')">🟢
-            Free gen 720p</button>
+          <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="free720type1" onclick="setProfileTag('free720type1')">🟢
+            Free gen 720p - Loại 1</button>
+          <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="free720type2" onclick="setProfileTag('free720type2')">🟢
+            Free gen 720p - Loại 2 Lite</button>
+          <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="free" onclick="setProfileTag('free')">🟢
+            Free gen khác</button>
           <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="free480" onclick="setProfileTag('free480')">🔵
             Free gen 480p</button>
           <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="notfree" onclick="setProfileTag('notfree')">🟠
             Không free</button>
           <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="seedance60" onclick="setProfileTag('seedance60')">🟣 Seedance 2.5-60s</button>
           <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="other" onclick="setProfileTag('other')">⚪
-            Khác</button>
+            Chưa check / Khác</button>
+          <button class="btn btn-sm btn-ghost profile-tag-btn" data-tag="error" onclick="setProfileTag('error')">🔴
+            Lỗi / Cần đăng nhập</button>
           <label style="margin-left:auto;display:flex;align-items:center;gap:6px;color:#cbd5e1;font-size:12px;">
             <span id="profileSortLabel">Ngày tạo</span>
             <select id="profileSortOrder" class="btn btn-sm btn-ghost">
@@ -1602,6 +1654,44 @@
     </div>
   </div>
 
+  <dialog id="j2ProxyDialog" aria-labelledby="j2ProxyTitle" onclose="j2InfoVersion++" style="margin:auto;width:min(520px,94vw);background:#151d2d;color:#e2e8f0;border:1px solid #334155;border-radius:12px;padding:20px;">
+    <h2 id="j2ProxyTitle">J2Proxy · Key xoay</h2>
+    <label class="j2-toggle" for="j2Enabled">
+      <input type="checkbox" id="j2Enabled" role="switch" aria-describedby="j2ToggleHint">
+      <span class="j2-toggle-track" aria-hidden="true"></span>
+      <span class="j2-toggle-copy">
+        <strong>J2Proxy: <span class="j2-toggle-on">Đang bật</span><span class="j2-toggle-off">Đang tắt</span></strong>
+        <small id="j2ToggleHint">Nhấn để đổi · bấm Lưu cấu hình để áp dụng</small>
+      </span>
+    </label>
+    <div class="form-group" style="margin-top:12px;">
+      <label for="j2Mode">Chế độ</label>
+      <select class="input" id="j2Mode" onchange="updateJ2Mode()"><option value="shared">Một key dùng chung</option><option value="pool">Dùng chung · nhiều key</option><option value="profile">Key riêng cho từng profile</option></select>
+    </div>
+    <div class="form-group" id="j2ProfileGroup">
+      <label for="j2Profile">Profile</label><select class="input" id="j2Profile" onchange="updateJ2KeyStatus(); refreshJ2ProxyInfo()"></select>
+    </div>
+    <div class="form-group" id="j2SingleKeyGroup"><label for="j2Key">Key xoay <span id="j2KeyStatus"></span></label>
+      <div style="display:flex;gap:6px;">
+        <input class="input" id="j2Key" type="text" autocomplete="off" spellcheck="false" oninput="j2KeyLoadVersion++" placeholder="Nhập key xoay">
+        <button type="button" id="j2AddFromShared" class="btn btn-ghost" onclick="switchToJ2Pool()" aria-label="Thêm key xoay">＋</button>
+      </div>
+    </div>
+    <div class="form-group" id="j2PoolGroup" hidden>
+      <label>Key xoay</label>
+      <div id="j2PoolKeys" style="display:grid;gap:6px;"></div>
+      <select id="j2PoolSelected" hidden></select>
+    </div>
+    <p class="hint">Xoay trước khi mở Chrome. Xoay key chung có thể ảnh hưởng mọi profile dùng key đó. J2Proxy ưu tiên hơn proxy lưu trên thẻ và EXTVPN/HMA.</p>
+    <p id="j2Result" role="status" style="color:#a7f3d0;overflow-wrap:anywhere;"></p>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-primary" onclick="saveJ2Proxy()">Lưu cấu hình</button>
+      <button type="button" class="btn btn-ghost" onclick="j2Action('check')">Kiểm tra proxy</button>
+      <button type="button" class="btn btn-warning" onclick="j2Action('rotate')">🔄 Xoay proxy</button>
+      <button type="button" class="btn btn-ghost" onclick="document.getElementById('j2ProxyDialog').close()">Đóng</button>
+    </div>
+  </dialog>
+
   <dialog id="profileProxyDialog" class="modal" aria-labelledby="profileProxyTitle"
     onclose="this.querySelector('form').reset()" oncancel="if(this.querySelector('fieldset').disabled) event.preventDefault()">
     <form onsubmit="event.preventDefault(); saveProfileProxy(this, false)">
@@ -1610,7 +1700,7 @@
         <p id="profileProxyCurrent" class="hint" style="margin-bottom:12px;overflow-wrap:anywhere;"></p>
         <div class="form-group">
           <label for="profileProxyInput">Proxy mới</label>
-          <input id="profileProxyInput" class="input" type="password" required autocomplete="off" autofocus
+          <input id="profileProxyInput" class="input" type="text" required autocomplete="off" autofocus
             placeholder="ip:port hoặc ip:port:user:pass" oninput="this.setCustomValidity('')">
           <div class="hint">Có thể dán URL proxy. Proxy áp dụng ở lần mở Chrome thủ công tiếp theo khi tắt Auto LG.</div>
         </div>
@@ -1649,6 +1739,198 @@
   <script>
     let allProfiles = [];
     let currentCookieProfileId = null;
+
+    let j2Config = null;
+    let j2KeyLoadVersion = 0;
+    let j2InfoVersion = 0;
+    let j2PoolKeys = [];
+    async function openJ2Proxy(profileId = '') {
+      try {
+        const response = await fetch('/api/j2proxy');
+        if (response.status === 404) throw new Error('Server đang chạy bản cũ, chưa có J2Proxy. Hãy lưu công việc rồi khởi động lại tool và tải lại trang.');
+        if (response.status === 403) throw new Error('Cài đặt J2Proxy chỉ dùng được trên máy chạy tool qua localhost hoặc 127.0.0.1.');
+        if (!response.ok) throw new Error(`Không đọc được cấu hình J2Proxy (HTTP ${response.status}).`);
+        j2Config = await response.json();
+        const poolResponse = await fetch('/api/j2proxy/pool-keys', {cache: 'no-store'});
+        if (!poolResponse.ok && j2Config.mode === 'pool') throw new Error('Không đọc được danh sách key J2Proxy. Hãy khởi động lại tool.');
+        j2PoolKeys = poolResponse.ok ? (await poolResponse.json()).keys || [] : [];
+        document.getElementById('j2Enabled').checked = j2Config.enabled;
+        document.getElementById('j2Mode').value = j2Config.mode;
+        const select = document.getElementById('j2Profile');
+        select.replaceChildren();
+        for (const profile of allProfiles) select.add(new Option(profile.name + ' (#' + profile.id + ')', profile.id));
+        if (profileId) select.value = profileId;
+        document.getElementById('j2Key').value = '';
+        document.getElementById('j2Result').textContent = '';
+        updateJ2Mode();
+        document.getElementById('j2ProxyDialog').showModal();
+      } catch (error) { alert(error.message); }
+    }
+    async function updateJ2KeyStatus() {
+      const mode = document.getElementById('j2Mode').value;
+      if (mode === 'pool') { j2KeyLoadVersion++; return; }
+      const id = document.getElementById('j2Profile').value;
+      const exists = mode === 'shared' ? j2Config?.has_shared_key : j2Config?.profile_ids_with_keys?.includes(id);
+      document.getElementById('j2KeyStatus').textContent = exists ? '(đã lưu)' : '(chưa lưu)';
+      const input = document.getElementById('j2Key');
+      const version = ++j2KeyLoadVersion;
+      input.value = '';
+      if (!exists) return;
+      try {
+        const params = new URLSearchParams({mode});
+        if (mode === 'profile') params.set('profile_id', id);
+        const res = await fetch('/api/j2proxy/key?' + params, {cache: 'no-store'});
+        if (!res.ok) throw new Error('Không tải được key đã lưu. Hãy khởi động lại tool và mở lại J2Proxy.');
+        const data = await res.json();
+        if (version === j2KeyLoadVersion) input.value = data.key || '';
+      } catch (error) {
+        if (version === j2KeyLoadVersion) document.getElementById('j2Result').textContent = error.message;
+      }
+    }
+    function updateJ2Mode() {
+      const mode = document.getElementById('j2Mode').value;
+      document.getElementById('j2ProfileGroup').hidden = mode !== 'profile';
+      document.getElementById('j2SingleKeyGroup').hidden = mode === 'pool';
+      document.getElementById('j2AddFromShared').hidden = mode !== 'shared';
+      document.getElementById('j2PoolGroup').hidden = mode !== 'pool';
+      if (mode === 'pool') renderJ2PoolKeys();
+      updateJ2KeyStatus();
+      refreshJ2ProxyInfo();
+    }
+    function addJ2PoolKey(key = '') {
+      j2PoolKeys.push({id: crypto.randomUUID(), key});
+      renderJ2PoolKeys();
+    }
+    async function switchToJ2Pool() {
+      let key = document.getElementById('j2Key').value.trim();
+      if (!key && j2Config?.has_shared_key) {
+        try {
+          const response = await fetch('/api/j2proxy/key?mode=shared', {cache:'no-store'});
+          if (!response.ok) throw new Error('Không tải được key đã lưu.');
+          key = (await response.json()).key || '';
+        } catch (error) { document.getElementById('j2Result').textContent = error.message; return; }
+      }
+      if (key && !j2PoolKeys.some(entry => entry.key === key)) j2PoolKeys.push({id: crypto.randomUUID(), key});
+      j2PoolKeys.push({id: crypto.randomUUID(), key: ''});
+      document.getElementById('j2Mode').value = 'pool';
+      updateJ2Mode();
+    }
+    function renderJ2PoolKeys() {
+      const list = document.getElementById('j2PoolKeys');
+      const select = document.getElementById('j2PoolSelected');
+      const selected = j2PoolKeys.some(entry => entry.id === select.value) ? select.value : j2PoolKeys[0]?.id;
+      list.replaceChildren();
+      select.replaceChildren();
+      j2PoolKeys.forEach((entry, index) => {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;gap:6px;align-items:center;';
+        const input = document.createElement('input');
+        input.className = 'input'; input.type = 'text'; input.autocomplete = 'off'; input.spellcheck = false;
+        input.value = entry.key; input.placeholder = 'Nhập key ' + (index + 1);
+        input.setAttribute('aria-label', 'Key xoay ' + (index + 1));
+        input.addEventListener('input', () => { entry.key = input.value; });
+        const remove = document.createElement('button');
+        remove.type = 'button'; remove.className = 'btn btn-ghost'; remove.textContent = '✕';
+        remove.setAttribute('aria-label', 'Xóa key ' + (index + 1));
+        remove.addEventListener('click', () => { j2PoolKeys.splice(index, 1); if (!j2PoolKeys.length) addJ2PoolKey(); else renderJ2PoolKeys(); });
+        const radio = document.createElement('input');
+        radio.type = 'radio'; radio.name = 'j2PoolManualKey'; radio.value = entry.id;
+        radio.checked = entry.id === selected;
+        radio.title = 'Chọn key để kiểm tra hoặc xoay thủ công';
+        radio.setAttribute('aria-label', 'Chọn key ' + (index + 1) + ' để kiểm tra hoặc xoay thủ công');
+        radio.addEventListener('change', () => { select.value = entry.id; refreshJ2ProxyInfo(); });
+        row.append(radio, input, remove);
+        if (index === j2PoolKeys.length - 1) {
+          const add = document.createElement('button');
+          add.type = 'button'; add.className = 'btn btn-ghost'; add.textContent = '＋';
+          add.setAttribute('aria-label', 'Thêm key xoay');
+          add.addEventListener('click', () => { addJ2PoolKey(); list.querySelector('div:last-child input[type="text"]')?.focus(); });
+          row.append(add);
+        }
+        list.append(row);
+        select.add(new Option('Key ' + (index + 1), entry.id));
+      });
+      if (j2PoolKeys.some(entry => entry.id === selected)) select.value = selected;
+    }
+    function refreshJ2ProxyInfo() {
+      // Invalidate older requests before changing modes or profiles.
+      j2InfoVersion++;
+      const mode = document.getElementById('j2Mode').value;
+      const id = document.getElementById('j2Profile').value;
+      const result = document.getElementById('j2Result');
+      if (!j2Config || mode !== j2Config.mode) {
+        result.textContent = 'Lưu chế độ để xem proxy hiện tại.';
+        return;
+      }
+      const exists = mode === 'shared' ? j2Config.has_shared_key : mode === 'pool'
+        ? j2Config.pool_key_ids?.includes(document.getElementById('j2PoolSelected').value)
+        : j2Config.profile_ids_with_keys?.includes(id);
+      if (!exists) {
+        result.textContent = 'Nhập và lưu key để xem proxy hiện tại.';
+        return;
+      }
+      j2Action('check');
+    }
+    async function saveJ2Proxy() {
+      const mode = document.getElementById('j2Mode').value;
+      const key = document.getElementById('j2Key').value.trim();
+      const id = document.getElementById('j2Profile').value;
+      try {
+        if ((mode === 'pool' || j2Config?.mode === 'pool') &&
+            (window._signup1v1Active?.size || window._signup1v1Queue?.length ||
+             window._signupPool?.lanes.some(lane => lane.preparing))) {
+          throw new Error('Hãy đợi các lượt tạo acc kết thúc trước khi đổi cấu hình J2Proxy.');
+        }
+        if (mode === 'profile' && key) {
+          if (!id) throw new Error('Chọn profile trước khi lưu key.');
+          const res = await fetch(`/api/j2proxy/profiles/${encodeURIComponent(id)}/key`, {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({key})});
+          if (!res.ok) throw new Error((await res.json()).detail || 'Không lưu được key.');
+        }
+        const payload = {enabled:document.getElementById('j2Enabled').checked, mode};
+        if (mode === 'shared' && key) payload.shared_key = key;
+        if (mode === 'pool') {
+          payload.pool_keys = j2PoolKeys.map(entry => ({id: entry.id, key: entry.key.trim()}));
+          payload.pool_batch_size = 2;
+          payload.pool_parallel = true;
+        }
+        const res = await fetch('/api/j2proxy', {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Không lưu được cấu hình.');
+        j2Config = data;
+        rememberSignupPoolResults();
+        window._signupPool = null;
+        if (mode === 'pool' && window._signupWave) {
+          clearTimeout(window._signupWave.timer);
+          window._signupWave = null;
+        }
+        if (mode === 'pool') j2PoolKeys = (await (await fetch('/api/j2proxy/pool-keys', {cache:'no-store'})).json()).keys || [];
+        if (mode === 'pool') renderJ2PoolKeys();
+        updateJ2KeyStatus();
+        refreshJ2ProxyInfo();
+      } catch (error) { document.getElementById('j2Result').textContent = error.message; }
+    }
+    async function j2Action(action) {
+      const mode = document.getElementById('j2Mode').value;
+      if (!j2Config || mode !== j2Config.mode) { document.getElementById('j2Result').textContent = 'Hãy lưu chế độ trước.'; return; }
+      const id = document.getElementById('j2Profile').value;
+      const poolId = document.getElementById('j2PoolSelected').value;
+      if (mode === 'profile' && !id) { document.getElementById('j2Result').textContent = 'Hãy chọn profile.'; return; }
+      if (mode === 'pool' && !poolId) { document.getElementById('j2Result').textContent = 'Hãy chọn key.'; return; }
+      if (action === 'rotate' && !confirm('Xoay IP có thể ảnh hưởng các Chrome đang dùng key này. Tiếp tục?')) return;
+      const version = ++j2InfoVersion;
+      const result = document.getElementById('j2Result');
+      result.textContent = 'Đang liên hệ J2Proxy...';
+      try {
+        const query = mode === 'profile' ? '?profile_id=' + encodeURIComponent(id) :
+          mode === 'pool' ? '?pool_key_id=' + encodeURIComponent(poolId) : '';
+        const res = await fetch('/api/j2proxy/' + action + query, {method:'POST'});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Yêu cầu không thành công.');
+        if (version !== j2InfoVersion) return;
+        const wait = data.time_remaining == null ? 'Chưa rõ thời gian xoay tiếp.' : data.time_remaining > 0 ? `Có thể xoay tiếp sau ${data.time_remaining} giây.` : 'Có thể xoay tiếp.';
+        result.textContent = `${action === 'rotate' ? 'Đã xoay' : 'Proxy hiện tại'}: ${data.host}:${data.port} ${data.location || ''} ${data.provider || ''}. ${wait}`;
+      } catch (error) { if (version === j2InfoVersion) result.textContent = error.message; }
+    }
 
     function parseProxyInput(str) {
       str = str.trim();
@@ -1965,9 +2247,6 @@
           if (document.getElementById("globalBlockMedia")) {
             document.getElementById("globalBlockMedia").checked = !!data.block_media;
           }
-          if (document.getElementById("globalDisableAlgoData")) {
-            document.getElementById("globalDisableAlgoData").checked = !!data.disable_algodata;
-          }
           restoreOneClickVpnToggle();
         }
       } catch (e) { }
@@ -1979,8 +2258,7 @@
       restoreOneClickVpnToggle();
       const payload = {
         lightweight_cache: document.getElementById("globalLightweightCache")?.checked || false,
-        block_media: document.getElementById("globalBlockMedia")?.checked || false,
-        disable_algodata: document.getElementById("globalDisableAlgoData")?.checked || false
+        block_media: document.getElementById("globalBlockMedia")?.checked || false
       };
       backendConfigSave = backendConfigSave.then(async () => {
         try {
@@ -2109,15 +2387,15 @@
       const n = profileNote(p);
       const notFree = n.includes('không free') || n.includes('khong free');
       const isFree = n.includes('free gen') && !notFree;
-      const matches = {
-        genning: n.includes('đang tạo video') || n.includes('dang tao video'),
-        done: n.includes('đã ra video') || n.includes('da ra video'),
-        free720: isFree && /720\s*p?/.test(n),
-        free480: isFree && /480\s*p?/.test(n),
-        notfree: notFree,
-        seedance60: /^seedan(?:ce)?\s*2\.5\s*-\s*60s$/.test(n),
-      };
-      return tag === 'other' ? !Object.values(matches).some(Boolean) : (matches[tag] ?? true);
+      const isGenerating = n.includes('đang tạo video') || n.includes('dang tao video');
+      const isSeedance = /^seedan(?:ce)?\s*2\.5\s*-\s*60s$/.test(n);
+      if (tag === 'all') return true;
+      if (tag === 'genning') return isGenerating;
+      if (tag === 'free480') return isFree && /480\s*p?/.test(n);
+      if (tag === 'seedance60') return isSeedance;
+      if (tag === 'other' && (isGenerating || isSeedance)) return false;
+      // Use the video picker categories for the remaining groups.
+      return categorizeProfile(p).groupKey === tag;
     }
     function getVideoGenerationStartTime(p) {
       const note = String(p?.notes || '');
@@ -3504,9 +3782,19 @@
       document.getElementById("extModalTextarea").value = "";
     }
 
-    async function autoSignup(id) {
+    async function autoSignup(id, knownRunning = null, poolKeyId = null) {
       const profile = allProfiles.find(p => p.id === id);
-      if (profile && !profile.running) {
+      if (typeof knownRunning !== 'boolean') {
+        try {
+          const status = await fetch(`/api/profiles/${encodeURIComponent(id)}/signup-status`);
+          if (!status.ok) throw new Error(`HTTP ${status.status}`);
+          knownRunning = !!(await status.json()).running;
+        } catch (error) {
+          alert('Không kiểm tra được trạng thái Chrome: ' + error.message);
+          return false;
+        }
+      }
+      if (profile && !knownRunning) {
         const autoFp = document.getElementById("globalAutoFp") ? document.getElementById("globalAutoFp").checked : false;
         const enableExt = document.getElementById("globalEnableExt") ? document.getElementById("globalEnableExt").checked : false;
         const startupUrls = localStorage.getItem("globalStartupUrls") || "";
@@ -3546,7 +3834,8 @@
               engine: engine,
               generate_ip: generateIp,
               generate_hma: generateHma,
-              hma_region: getHmaRegion()
+              hma_region: getHmaRegion(),
+              j2_pool_key_id: poolKeyId
             })
           });
           const data = await res.json();
@@ -3587,15 +3876,16 @@
       // Nếu đã chạy rồi thì gọi api luôn
       // Tạo acc + login luôn đóng Chrome sau khi kiểm tra xong Free Gen.
       const keepChrome = false;
-      return await callAutoSignupApi(id, keepChrome);
+      return await callAutoSignupApi(id, keepChrome, poolKeyId);
     }
 
-    async function callAutoSignupApi(id, keepOpen = false) {
+    async function callAutoSignupApi(id, keepOpen = false, poolKeyId = null) {
       try {
         const engine = profileEngine(id);
         const generateIp = document.getElementById("globalGenerateIp") ? document.getElementById("globalGenerateIp").checked : false;
         const generateHma = document.getElementById("globalGenerateHma") ? document.getElementById("globalGenerateHma").checked : false;
         const params = new URLSearchParams({ keep_open: String(keepOpen), generate_ip: String(generateIp), generate_hma: String(generateHma), hma_region: getHmaRegion(), engine });
+        if (poolKeyId) params.set('j2_pool_key_id', poolKeyId);
         const res = await fetch(`/api/profiles/${id}/auto-signup?${params}`, { method: "POST" });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || data.message);
@@ -3623,8 +3913,13 @@
     // ===== HÀNG ĐỢI TẠO ACC: 1, 2 HOẶC 3 PROFILE ĐỒNG THỜI =====
     window._signup1v1Active = new Map();
     window._signup1v1Queue = [];
+    window._signupWave = null;
+    window._signupPool = null;
+    window._signupPoolPrevious = new Map();
+    window._signupClickPending = new Set();
+    let signupJ2ConfigPromise = null;
     const storedSignupLimit = Number(localStorage.getItem('signupConcurrency'));
-    window._signup1v1Limit = [1, 2, 3].includes(storedSignupLimit) ? storedSignupLimit : 1;
+    window._signup1v1Limit = [1, 2, 3, 4].includes(storedSignupLimit) ? storedSignupLimit : 1;
 
     function isSignup1v1Enabled() {
       return !!document.getElementById('globalSequentialSignup')?.checked;
@@ -3645,7 +3940,24 @@
     }
 
     function setSignupConcurrency(limit) {
-      if (![1, 2, 3].includes(limit)) return;
+      if (![1, 2, 3, 4].includes(limit)) return;
+      if (window._signupPool && (window._signup1v1Active.size || window._signup1v1Queue.length ||
+          window._signupPool.lanes.some(lane => lane.preparing))) {
+        showToast('⏳ Hãy đợi các lượt nhiều key kết thúc trước khi đổi chế độ.');
+        return;
+      }
+      if (limit !== window._signup1v1Limit) {
+        rememberSignupPoolResults();
+        window._signupPool = null;
+      }
+      if (limit !== 3 && window._signupWave?.preparing) {
+        showToast('⏳ Đang xử lý J2Proxy; hãy đợi trước khi đổi chế độ.');
+        return;
+      }
+      if (limit !== 3 && window._signupWave) {
+        clearTimeout(window._signupWave.timer);
+        window._signupWave = null;
+      }
       window._signup1v1Limit = limit;
       localStorage.setItem('signupConcurrency', String(limit));
       const checkbox = document.getElementById('globalSequentialSignup');
@@ -3663,10 +3975,19 @@
       if (event.key === 'Escape') closeSignupConcurrencyMenu();
     });
 
-    function handleAutoSignupClick(id, btn) {
+    function rememberSignupPoolResults() {
+      for (const lane of window._signupPool?.lanes || []) {
+        if (lane.entries.length && lane.entries.every(entry => entry.done)) {
+          window._signupPoolPrevious.set(lane.keyId, lane.entries.map(entry => ({...entry})));
+        }
+      }
+    }
+
+    async function handleAutoSignupClick(id, btn) {
       const queueIdx = window._signup1v1Queue.indexOf(id);
       if (queueIdx !== -1) {
         window._signup1v1Queue.splice(queueIdx, 1);
+        window._signupPool?.pending.delete(id);
         updateSignup1v1UI();
         showToast(`🛑 Đã hủy lệnh chờ Tạo acc cho Profile #${id}!`);
         return;
@@ -3676,7 +3997,67 @@
         return;
       }
       if (btn.dataset.loginMode === 'manual') return launchProfile(id, true);
+      if (window._signupClickPending.has(id)) return;
+      window._signupClickPending.add(id);
+      try {
+        if (!j2Config) {
+          if (!signupJ2ConfigPromise) {
+            signupJ2ConfigPromise = fetch('/api/j2proxy').then(async response => {
+              if (!response.ok) throw new Error('Không đọc được cấu hình J2Proxy.');
+              return await response.json();
+            }).finally(() => { signupJ2ConfigPromise = null; });
+          }
+          j2Config = await signupJ2ConfigPromise;
+        }
+      } catch (error) {
+        showToast('⚠️ ' + (error.message || 'Không đọc được cấu hình J2Proxy.'));
+        return;
+      } finally {
+        window._signupClickPending.delete(id);
+      }
+      if (window._signup1v1Active.has(id) || window._signup1v1Queue.includes(id)) return;
+      if (j2Config.enabled && j2Config.mode === 'pool') {
+        if (!window._signupPool) {
+          if (!Array.isArray(j2Config.pool_key_ids) || !j2Config.pool_key_ids.length) {
+            showToast('⚠️ Chưa có key J2Proxy. Hãy lưu cấu hình trước.');
+            return;
+          }
+          window._signupPool = {
+            limit: window._signup1v1Limit,
+            nextLane: 0,
+            nextAssignment: 0,
+            pending: new Map(),
+            lanes: j2Config.pool_key_ids.slice(0, window._signup1v1Limit).map((keyId, index, keys) =>
+              ({keyId, index, batchSize: Math.floor(window._signup1v1Limit / keys.length) + (index < window._signup1v1Limit % keys.length ? 1 : 0), entries: window._signupPoolPrevious.get(keyId) || [], forceDecision: window._signupPoolPrevious.has(keyId), preparing: false, timer: null, error: '', message: ''}))
+          };
+        }
+        const pool = window._signupPool;
+        let retryLane = null;
+        for (const lane of pool.lanes) {
+          const previous = lane.entries.findIndex(entry => entry.id === id && entry.done);
+          if (previous !== -1) {
+            retryLane = lane;
+            if (!lane.forceDecision && lane.entries.length < lane.batchSize) {
+              lane.entries.splice(previous, 1);
+            }
+            break;
+          }
+        }
+        const assigned = retryLane || pool.lanes[pool.nextAssignment % pool.lanes.length];
+        if (!retryLane) pool.nextAssignment = (pool.nextAssignment + 1) % pool.limit;
+        pool.pending.set(id, assigned.keyId);
+        window._signup1v1Queue.push(id);
+        drainSignup1v1Queue();
+        updateSignup1v1UI();
+        return;
+      }
       if (!isSignup1v1Enabled()) return autoSignup(id);
+
+      const wave = window._signup1v1Limit === 3 ? window._signupWave : null;
+      if (wave && wave.entries.length < 3) {
+        const completed = wave.entries.findIndex(entry => entry.id === id && entry.done);
+        if (completed !== -1) wave.entries.splice(completed, 1);
+      }
 
       window._signup1v1Queue.push(id);
       drainSignup1v1Queue();
@@ -3686,6 +4067,37 @@
     }
 
     function drainSignup1v1Queue() {
+      if (window._signupPool) {
+        drainSignupPoolQueue();
+        return;
+      }
+      if (window._signup1v1Limit === 3) {
+        let wave = window._signupWave;
+        if (!wave) {
+          wave = window._signupWave = { entries: [], preparing: false, timer: null, error: '' };
+          // Include tasks already running if the limit was changed to 3:3.
+          for (const [id, task] of window._signup1v1Active) {
+            const entry = {id, done: false, tag: null};
+            task.wave = wave;
+            task.waveEntry = entry;
+            wave.entries.push(entry);
+          }
+        }
+        if (wave.entries.length >= 3) {
+          if (!window._signup1v1Active.size && window._signup1v1Queue.length && !wave.preparing && !wave.timer && !wave.error) {
+            prepareNextSignupWave(wave);
+          }
+          updateSignup1v1UI();
+          return;
+        }
+        while (window._signup1v1Queue.length && window._signup1v1Active.size < 3 && wave.entries.length < 3) {
+          const next = window._signup1v1Queue.findIndex(id => !wave.entries.some(entry => entry.id === id));
+          if (next < 0) break;
+          startSignup1v1ForProfile(window._signup1v1Queue.splice(next, 1)[0], wave);
+        }
+        updateSignup1v1UI();
+        return;
+      }
       while (window._signup1v1Queue.length && window._signup1v1Active.size < window._signup1v1Limit) {
         const id = window._signup1v1Queue.shift();
         startSignup1v1ForProfile(id);
@@ -3693,13 +4105,186 @@
       updateSignup1v1UI();
     }
 
-    async function startSignup1v1ForProfile(id) {
+    function drainSignupPoolQueue() {
+      const pool = window._signupPool;
+      if (!pool || !window._signup1v1Queue.length) { updateSignup1v1UI(); return; }
+      let skipped = 0;
+      while (window._signup1v1Queue.length && window._signup1v1Active.size < pool.limit && skipped < pool.lanes.length) {
+        const lane = pool.lanes[pool.nextLane];
+        pool.nextLane = (pool.nextLane + 1) % pool.lanes.length;
+        if (lane.forceDecision || lane.entries.length >= lane.batchSize) {
+          if (window._signup1v1Queue.some(id => pool.pending.get(id) === lane.keyId) &&
+              lane.entries.every(entry => entry.done) && !lane.preparing && !lane.timer && !lane.error) {
+            prepareNextSignupPoolLane(pool, lane);
+          }
+          skipped++;
+          continue;
+        }
+        if (lane.preparing || lane.timer || lane.error) {
+          skipped++;
+          continue;
+        }
+        const next = window._signup1v1Queue.findIndex(id =>
+          pool.pending.get(id) === lane.keyId && !window._signup1v1Active.has(id) &&
+          !pool.lanes.some(existing => existing.entries.some(entry => entry.id === id)));
+        if (next < 0) { skipped++; continue; }
+        const id = window._signup1v1Queue.splice(next, 1)[0];
+        pool.pending.delete(id);
+        startSignup1v1ForProfile(id, null, lane);
+        skipped = 0;
+      }
+      updateSignup1v1UI();
+    }
+
+    async function prepareNextSignupPoolLane(pool, lane) {
+      if (window._signupPool !== pool || lane.preparing || lane.timer || lane.error ||
+          !window._signup1v1Queue.some(id => pool.pending.get(id) === lane.keyId) ||
+          (!lane.forceDecision && lane.entries.length !== lane.batchSize) ||
+          lane.entries.some(entry => !entry.done)) return;
+      lane.preparing = true;
+      lane.message = 'Đang chuẩn bị IP';
+      updateSignup1v1UI();
+      try {
+        const allFree = lane.entries.every(entry =>
+          typeof entry.tag === 'string' && /^free gen\b/i.test(entry.tag.trim()));
+        if (!allFree) {
+          const response = await fetch('/api/j2proxy/auto-rotate-pool/' + encodeURIComponent(lane.keyId), {method: 'POST'});
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.detail || 'Không xoay được J2Proxy.');
+          if (window._signupPool !== pool) return;
+          if (data.state === 'cooldown') {
+            const seconds = Number(data.wait_seconds);
+            if (!Number.isFinite(seconds) || seconds <= 0) throw new Error('Thời gian chờ xoay không hợp lệ.');
+            lane.message = `Chờ ${Math.ceil(seconds)} giây để xoay`;
+            lane.preparing = false;
+            lane.timer = setTimeout(() => {
+              lane.timer = null;
+              drainSignupPoolQueue();
+            }, Math.min(Math.ceil(seconds * 1000) + 500, 60000));
+            updateSignup1v1UI();
+            return;
+          }
+          if (data.state !== 'rotated') throw new Error('Trạng thái J2Proxy không hợp lệ.');
+          showToast(`🔄 Đã xoay IP của key ${lane.index + 1}.`);
+        } else {
+          showToast(`✅ Key ${lane.index + 1}: cả lượt có Free Gen, giữ IP.`);
+        }
+        if (window._signupPool !== pool) return;
+        lane.entries = [];
+        lane.forceDecision = false;
+        window._signupPoolPrevious.delete(lane.keyId);
+        lane.preparing = false;
+        lane.message = '';
+        drainSignupPoolQueue();
+      } catch (error) {
+        if (window._signupPool !== pool) return;
+        lane.preparing = false;
+        lane.error = error.message || 'Không thể xoay J2Proxy.';
+        lane.message = 'Tạm dừng: ' + lane.error;
+        showToast(`⚠️ Key ${lane.index + 1} lỗi; kiểm tra và bấm Thử lại.`);
+        drainSignupPoolQueue();
+      }
+    }
+
+    function retrySignupPool() {
+      const pool = window._signupPool;
+      if (!pool) return;
+      for (const lane of pool.lanes) {
+        if (!lane.preparing) { lane.error = ''; lane.message = ''; }
+      }
+      drainSignupPoolQueue();
+    }
+
+    async function prepareNextSignupWave(wave) {
+      if (window._signupWave !== wave || wave.preparing || wave.timer || !window._signup1v1Queue.length) return;
+      wave.preparing = true;
+      wave.message = 'Đang chuẩn bị lượt 3 profile tiếp theo...';
+      updateSignup1v1UI();
+      try {
+        const allFree = wave.entries.length === 3 && wave.entries.every(entry =>
+          typeof entry.tag === 'string' && /^free gen\b/i.test(entry.tag.trim()));
+        let state = 'all_free';
+        if (!allFree) {
+          const response = await fetch('/api/j2proxy/auto-rotate-shared', {method: 'POST'});
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.detail || 'Không xoay được J2Proxy.');
+          state = data.state;
+          if (window._signupWave !== wave) return;
+          if (wave.cancelled) {
+            window._signupWave = null;
+            drainSignup1v1Queue();
+            return;
+          }
+          if (state === 'cooldown') {
+            const seconds = Number(data.wait_seconds);
+            if (!Number.isFinite(seconds) || seconds <= 0) throw new Error('Thời gian chờ xoay không hợp lệ.');
+            wave.message = `Chờ ${Math.ceil(seconds)} giây để xoay J2Proxy trước lượt tiếp theo.`;
+            wave.preparing = false;
+            updateSignup1v1UI();
+            wave.timer = setTimeout(() => { wave.timer = null; prepareNextSignupWave(wave); }, Math.min(Math.ceil(seconds * 1000) + 500, 60000));
+            return;
+          }
+          if (!['rotated', 'disabled', 'private'].includes(state)) throw new Error('Trạng thái J2Proxy không hợp lệ.');
+        }
+        if (window._signupWave !== wave) return;
+        if (wave.cancelled) {
+          window._signupWave = null;
+          drainSignup1v1Queue();
+          return;
+        }
+        if (state === 'rotated') showToast('🔄 Đã xoay J2Proxy cho lượt tiếp theo.');
+        if (state === 'all_free') showToast('✅ Cả 3 có Free Gen; giữ nguyên IP cho lượt tiếp theo.');
+        window._signupWave = null;
+        drainSignup1v1Queue();
+      } catch (error) {
+        if (window._signupWave !== wave) return;
+        if (wave.cancelled) {
+          window._signupWave = null;
+          drainSignup1v1Queue();
+          return;
+        }
+        wave.preparing = false;
+        wave.error = error.message || 'Không thể chuẩn bị lượt tiếp theo.';
+        wave.message = 'Đã dừng hàng đợi: ' + wave.error;
+        updateSignup1v1UI();
+        showToast('⚠️ J2Proxy lỗi; hàng đợi tạm dừng, hãy kiểm tra và thử lại.');
+      }
+    }
+
+    function retrySignupWave() {
+      const wave = window._signupWave;
+      if (!wave || wave.preparing) return;
+      wave.error = '';
+      drainSignup1v1Queue();
+    }
+
+    async function startSignup1v1ForProfile(id, wave = null, poolLane = null) {
       if (window._signup1v1Active.has(id)) return;
       const task = { started: false, checks: 0, consecutiveDone: 0, timer: null };
+      if (wave) {
+        task.wave = wave;
+        task.waveEntry = {id, done: false, tag: null};
+        wave.entries.push(task.waveEntry);
+      }
+      if (poolLane) {
+        task.pool = window._signupPool;
+        task.poolLane = poolLane;
+        task.poolEntry = {id, done: false, tag: null};
+        poolLane.entries.push(task.poolEntry);
+      }
       window._signup1v1Active.set(id, task);
       updateSignup1v1UI();
       try {
-        const started = await autoSignup(id);
+        let knownRunning = null;
+        if (wave || poolLane) {
+          const baseline = await fetch(`/api/profiles/${encodeURIComponent(id)}/signup-status`);
+          if (!baseline.ok) throw new Error('Không đọc được trạng thái tạo acc.');
+          const previous = await baseline.json();
+          task.previousResultId = previous.result_id || null;
+          task.acceptPreviousResult = !!previous.signing_up;
+          knownRunning = !!previous.running;
+        }
+        const started = await autoSignup(id, knownRunning, poolLane?.keyId || null);
         if (started === false) {
           onSignup1v1ProfileFinished(id, task);
           return;
@@ -3720,11 +4305,14 @@
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const data = await res.json();
           if (window._signup1v1Active.get(id) !== task) return;
+          const currentResult = data.result_id && (task.acceptPreviousResult || data.result_id !== task.previousResultId);
+          const trackedResult = task.wave || task.poolLane;
+          if (data.result_done && (!trackedResult || currentResult)) task.resultTag = data.result_tag;
           task.checks++;
           if (data.running || data.signing_up) {
             task.started = true;
             task.consecutiveDone = 0;
-          } else if (task.started) {
+          } else if (task.started || (data.result_done && !trackedResult) || currentResult) {
             task.consecutiveDone++;
             if (task.consecutiveDone >= 2) {
               onSignup1v1ProfileFinished(id, task);
@@ -3748,6 +4336,14 @@
       if (window._signup1v1Active.get(id) !== task) return;
       clearTimeout(task.timer);
       window._signup1v1Active.delete(id);
+      if (task.wave && task.wave === window._signupWave && task.waveEntry) {
+        task.waveEntry.done = true;
+        task.waveEntry.tag = task.resultTag || null;
+      }
+      if (task.pool && task.pool === window._signupPool && task.poolEntry) {
+        task.poolEntry.done = true;
+        task.poolEntry.tag = task.resultTag || null;
+      }
       console.log(`[Tạo acc] Profile #${id} đã kết thúc hoặc đóng Chrome.`);
       if (typeof loadProfiles === 'function') loadProfiles();
       drainSignup1v1Queue();
@@ -3807,11 +4403,23 @@
         if (window._signup1v1Active.size || window._signup1v1Queue.length > 0) {
           queueBar.style.display = "flex";
           const activeIds = [...window._signup1v1Active.keys()].map(id => `#${esc(id)}`).join(', ') || 'Không có';
+          const wave = window._signupWave;
+          const pool = window._signupPool;
+          const waveMessage = wave?.message ? `<span style="color:#fde68a;">${esc(wave.message)}</span>` : '';
+          const poolMessage = pool ? pool.lanes.map(lane =>
+            `Key ${lane.index + 1}: ${lane.entries.filter(entry => entry.done).length}/${lane.batchSize} xong` +
+            (lane.message ? ' · ' + lane.message : '')
+          ).map(text => `<span style="color:#fde68a;">${esc(text)}</span>`).join(' | ') : '';
+          const retry = pool?.lanes.some(lane => lane.error)
+            ? '<button class="btn btn-sm btn-warning" onclick="retrySignupPool()">Thử lại key lỗi</button>'
+            : wave?.error ? '<button class="btn btn-sm btn-warning" onclick="retrySignupWave()">Thử lại</button>' : '';
+          const queueMode = pool ? `Tạo ${limit}:${limit} · ${pool.lanes.length} key` : `Tạo ${limit}:${limit}`;
           queueBar.innerHTML = `
         <div style="display:flex;align-items:center;gap:8px;">
           <span style="font-size:16px;">⚡</span>
-          <span><b>Chế độ Tạo ${limit}:${limit}:</b> Đang tạo (${window._signup1v1Active.size}): <code style="color:#fde047;background:#1e1b4b;padding:2px 6px;border-radius:4px;font-weight:bold;">${activeIds}</code> | Chờ đợi: <b style="color:#fda4af;font-size:14px;background:#4c0519;padding:2px 8px;border-radius:4px;border:1px solid #e11d48;">${window._signup1v1Queue.length} profile</b></span>
+          <span><b>Chế độ ${queueMode}:</b> Đang tạo (${window._signup1v1Active.size}): <code style="color:#fde047;background:#1e1b4b;padding:2px 6px;border-radius:4px;font-weight:bold;">${activeIds}</code> | Chờ đợi: <b style="color:#fda4af;font-size:14px;background:#4c0519;padding:2px 8px;border-radius:4px;border:1px solid #e11d48;">${window._signup1v1Queue.length} profile</b> ${waveMessage} ${poolMessage}</span>
         </div>
+        ${retry}
         <button class="btn btn-sm btn-danger" style="padding:4px 12px;font-size:11px;font-weight:bold;cursor:pointer;background:#be123c;border:1px solid #fb7185;" onclick="cancelAllSignup1v1Queue()">🛑 Hủy Toàn Bộ Hàng Đợi</button>
       `;
         } else {
@@ -3822,6 +4430,18 @@
 
     function cancelAllSignup1v1Queue() {
       window._signup1v1Queue = [];
+      if (window._signupPool) {
+        window._signupPool.pending.clear();
+        for (const lane of window._signupPool.lanes) {
+          if (lane.timer) { clearTimeout(lane.timer); lane.timer = null; lane.message = ''; }
+        }
+      }
+      if (window._signupWave?.preparing) window._signupWave.cancelled = true;
+      if (window._signupWave?.timer) {
+        clearTimeout(window._signupWave.timer);
+        window._signupWave.timer = null;
+        window._signupWave.message = '';
+      }
       updateSignup1v1UI();
       showToast("🛑 Đã xóa toàn bộ hàng đợi Tạo acc!");
     }
@@ -4293,6 +4913,8 @@
               </button>
               <div class="profile-picker-panel" hidden>
                 <input type="search" class="input" placeholder="Tìm tên hoặc email…" aria-label="Tìm tên hoặc email tài khoản" autocomplete="off" oninput="filterProfilePicker(this.closest('.profile-picker'))">
+                <div class="profile-picker-groups" role="group" aria-label="Lọc theo nhóm profile"></div>
+                <div class="profile-picker-count" aria-live="polite"></div>
                 <select class="select" size="8" id="profileMatches_${fId}" aria-label="Tài khoản phù hợp"
                   onclick="if(event.target.tagName==='OPTION' && !event.target.disabled) chooseProfileMatch(this)"></select>
                 <div class="profile-picker-empty" role="status" hidden>Không tìm thấy tài khoản.</div>
@@ -4670,24 +5292,53 @@
         picker.querySelector('.profile-picker-panel').hidden = false;
         trigger.setAttribute('aria-expanded', 'true');
         input.value = '';
+        picker.dataset.profileGroup = 'all';
+        renderProfilePickerGroups(picker);
         filterProfilePicker(picker);
       }
       input.focus();
       input.select();
     }
 
+    function renderProfilePickerGroups(picker) {
+      const source = picker.querySelector('select');
+      const groups = picker.querySelector('.profile-picker-groups');
+      const selected = picker.dataset.profileGroup || 'all';
+      const entries = [{ key: 'all', label: 'Tất cả', count: Array.from(source.querySelectorAll('optgroup:not([data-group="recent"]) option')).length }];
+      for (const group of source.querySelectorAll('optgroup')) {
+        entries.push({key: group.dataset.group, label: group.dataset.shortLabel, count: group.children.length});
+      }
+      const fragment = document.createDocumentFragment();
+      for (const entry of entries) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'profile-picker-group';
+        button.dataset.group = entry.key;
+        button.textContent = `${entry.label} ${entry.count}`;
+        button.setAttribute('aria-pressed', String(entry.key === selected));
+        button.addEventListener('click', () => {
+          picker.dataset.profileGroup = entry.key;
+          groups.querySelectorAll('button').forEach(item => item.setAttribute('aria-pressed', String(item.dataset.group === entry.key)));
+          filterProfilePicker(picker);
+        });
+        fragment.append(button);
+      }
+      groups.replaceChildren(fragment);
+    }
+
     function filterProfilePicker(picker, keepHighlight = false) {
       const normalize = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
       const query = normalize(picker.querySelector('input').value.trim());
       const [source, matches] = picker.querySelectorAll('select');
+      const selectedGroup = picker.dataset.profileGroup || 'all';
       const previous = keepHighlight ? matches.value : source.value;
       const scroll = keepHighlight ? matches.scrollTop : 0;
       const results = document.createDocumentFragment();
       for (const child of source.children) {
         if (child.tagName === 'OPTION') {
-          if (!query) results.append(child.cloneNode(true));
           continue;
         }
+        if (selectedGroup !== 'all' && child.dataset.group !== selectedGroup) continue;
         const group = child.cloneNode(false);
         for (const option of child.children) {
           if (!query || normalize(option.text + ' ' + option.dataset.email).includes(query)) {
@@ -4703,6 +5354,7 @@
       matches.scrollTop = scroll;
       matches.hidden = !options.length;
       picker.querySelector('.profile-picker-empty').hidden = !!options.length;
+      picker.querySelector('.profile-picker-count').textContent = `${new Set(options.map(option => option.value)).size} profile phù hợp`;
     }
 
     function chooseProfileMatch(matches) {
@@ -4772,13 +5424,13 @@
       if (!selects.length) return;
 
       const groupDefs = [
-        { key: 'free720type1', label: '🟢 FREE GEN 720P - LOẠI 1' },
-        { key: 'free720type2', label: '🟢 FREE GEN 720P - LOẠI 2 LITE' },
-        { key: 'free', label: '🟢 FREE GEN KHÁC' },
-        { key: 'done', label: '🟣 ĐÃ RA VIDEO' },
-        { key: 'other', label: '⚪ CHƯA CHECK / KHÁC' },
-        { key: 'notfree', label: '🟠 KHÔNG FREE' },
-        { key: 'error', label: '🔴 LỖI / CẦN ĐĂNG NHẬP' }
+        { key: 'free720type1', label: '🟢 FREE GEN 720P - LOẠI 1', shortLabel: '🟢 720p loại 1' },
+        { key: 'free720type2', label: '🟢 FREE GEN 720P - LOẠI 2 LITE', shortLabel: '🟢 720p loại 2' },
+        { key: 'free', label: '🟢 FREE GEN KHÁC', shortLabel: '🟢 Free khác' },
+        { key: 'done', label: '🟣 ĐÃ RA VIDEO', shortLabel: '🟣 Đã ra video' },
+        { key: 'other', label: '⚪ CHƯA CHECK / KHÁC', shortLabel: '⚪ Khác' },
+        { key: 'notfree', label: '🟠 KHÔNG FREE', shortLabel: '🟠 Không free' },
+        { key: 'error', label: '🔴 LỖI / CẦN ĐĂNG NHẬP', shortLabel: '🔴 Lỗi / Login' }
       ];
 
       const groupMap = new Map();
@@ -4819,7 +5471,7 @@
           const grp = groupMap.get(gDef.key);
           if (!grp || grp.items.length === 0) return; // Nhóm không có profile sẽ không hiện
 
-          optionsHtml += `<optgroup label="────── ${grp.label} (${grp.items.length}) ──────" style="background:#1e293b;color:#f8fafc;font-weight:700;">`;
+          optionsHtml += `<optgroup data-group="${gDef.key}" data-short-label="${gDef.shortLabel}" label="────── ${grp.label} (${grp.items.length}) ──────" style="background:#1e293b;color:#f8fafc;font-weight:700;">`;
 
           grp.items.forEach(({ profile: p, info }) => {
             const isSelected = (p.id === cur);
@@ -4858,7 +5510,7 @@
         });
 
         if (recentProfiles.length > 0) {
-          optionsHtml += `<optgroup label="────── 🕒 VỪA DÙNG GẦN ĐÂY (${recentProfiles.length}) ──────" style="background:#1e1b4b;color:#38bdf8;font-weight:700;">`;
+          optionsHtml += `<optgroup data-group="recent" data-short-label="🕒 Gần đây" label="────── 🕒 VỪA DÙNG GẦN ĐÂY (${recentProfiles.length}) ──────" style="background:#1e1b4b;color:#38bdf8;font-weight:700;">`;
           recentProfiles.forEach(p => {
             const info = categorizeProfile(p);
             const isSelected = (p.id === cur);

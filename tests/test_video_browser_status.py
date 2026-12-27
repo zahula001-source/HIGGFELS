@@ -185,7 +185,6 @@ class VideoCheckEngineTests(unittest.TestCase):
             patch("app.extensions.ensure_account_badge_extension", return_value=None),
             patch("app.extensions.pin_oneclick_extension"),
             patch("app.browser_settings.get_algo_proxy", return_value=None),
-            patch("app.browser_settings.algodata_disabled", return_value=False),
             patch("app.browser_settings.get_global_args", return_value=[]),
         ):
             launch = playwright.return_value.start.return_value.chromium.launch_persistent_context

@@ -27,7 +27,7 @@ class ManualProfileSettingsTests(unittest.TestCase):
             (browser_settings, "CONFIG_PATH", self.root / "config.json"),
         ):
             self.enter_patch(patch.object(module, name, value))
-        browser_settings.CONFIG_PATH.write_text('{"disable_algodata":true}', encoding="utf-8")
+        browser_settings.CONFIG_PATH.write_text('{}', encoding="utf-8")
         self.store = profile_store.ProfileManager()
         self.profile = self.store.create_profile("Manual test")
         self.enter_patch(patch.object(profiles, "manager", self.store))
@@ -166,7 +166,8 @@ class ManualProfileSettingsTests(unittest.TestCase):
             browser.running_browsers.clear()
             with self.subTest(engine=engine), patch.object(browser_settings, "ensure_chrome_extension_binary"), patch.object(
                 browser_settings, "get_algo_proxy", side_effect=AssertionError
-            ), patch.object(browser.subprocess, "Popen", side_effect=process), patch.object(browser.time, "sleep"):
+            ), patch.object(browser.subprocess, "Popen", side_effect=process), patch.object(browser.time, "sleep"), \
+                    patch.object(browser.threading, "Thread"):
                 result = browser._launch_profile(self.profile, req)
                 self.assertEqual(result["status"], "launched")
                 self.assertEqual(captured["proxy"], {"server": server, "username": "fixture", "password": secret})
@@ -176,6 +177,6 @@ class ManualProfileSettingsTests(unittest.TestCase):
                 self.profile = self.store.list_profiles()[0]
                 self.assertEqual(browser._launch_profile(self.profile, req)["status"], "already_running")
         self.client.put(self.url + "/proxy", json={"proxy": None}).raise_for_status()
-        with patch.object(browser, "close_profile") as close:
+        with patch.object(browser, "close_profile", return_value={"status": "error", "message": "cannot close"}) as close:
             self.assertEqual(browser._launch_profile(self.profile, req)["status"], "error")
-            close.assert_not_called()
+            close.assert_called_once_with(self.profile.id)

@@ -48,6 +48,18 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
     if not profile:
         video_tasks[task_id].update(status="error", message="Profile not found")
         return
+
+    from app.services import j2proxy
+    try:
+        profile, j2_enabled = j2proxy.profile_for_launch(profile)
+    except j2proxy.J2ProxyError as error:
+        video_tasks[task_id].update(status="error", message=str(error))
+        return
+    if j2_enabled:
+        generate_ip = False
+        if cancel_first:
+            video_tasks[task_id].update(status="error", message="Chưa hỗ trợ Cancel + Gen khi bật J2Proxy; hãy tắt tùy chọn này.")
+            return
         
     p = context = None
     connected_via_cdp = False
@@ -117,8 +129,7 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                 extension_dirs = filter_proxy_extensions(extension_dirs, generate_ip=generate_ip, profile_proxy=bool(profile_proxy))
                 from app.extensions import pin_oneclick_extension
                 pin_oneclick_extension(runtime_dir)
-                from app.browser_settings import algodata_disabled
-                if algodata_disabled() and not generate_ip and not profile_proxy:
+                if not generate_ip and not profile_proxy:
                     from app.extensions import direct_connection_extension
                     extension_dirs.append(direct_connection_extension(runtime_dir))
                 if extension_dirs:
@@ -417,6 +428,10 @@ def run_check_video_automation(task_id: str, profile_id: str, is_headless: bool 
                             except: pass
                         return
                     if video_tasks.get(task_id, {}).get("cancel_and_gen_requested"):
+                        if j2_enabled:
+                            video_tasks[task_id].update(status="error", cancel_and_gen_requested=False,
+                                message="Cancel + Gen chưa hỗ trợ J2Proxy; hãy xoay thủ công và thử lại.")
+                            return
                         print(f"--- Task {task_id} (Check) nhận lệnh Cancel + Gen. Thực thi thao tác...")
                         generate_ip_before_cancel = bool(
                             video_tasks[task_id].get("generate_ip_before_cancel")

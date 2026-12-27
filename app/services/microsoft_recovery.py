@@ -443,6 +443,9 @@ def read_code_in_fviainboxes_tab(
         # mailbox tab consistent with the Microsoft forms and avoids relying on
         # a framework-only value setter.
         type_like_human(user_input, email.split("@", 1)[0], timeout=3000, delay=35)
+        # Give the mailbox form a moment to settle after the last keystroke
+        # before requesting the inbox for the first time.
+        page.wait_for_timeout(1500)
         # No generic submit fallback: the page also contains sponsored controls.
         # Match the span's text even while it is hidden by the loading spinner.
         get_mail = page.locator('button[type="submit"]:has(span:text-is("Get Email"))')

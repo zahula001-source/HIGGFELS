@@ -74,6 +74,7 @@ class LaunchRequest(BaseModel):
     generate_ip: bool = False
     generate_hma: bool = False
     hma_region: str = "europe"
+    j2_pool_key_id: Optional[str] = None
 
 
 class CheckVideoReq(BaseModel):

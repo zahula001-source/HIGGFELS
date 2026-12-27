@@ -53,22 +53,12 @@ def browser_launch_options():
         return {"executable_path": str(BINARY)}
     return {"executable_path": str(ensure_chrome_extension_binary())}
 
-def algodata_disabled():
-    """Disable only the AlgoData proxy; 1ClickVPN remains independent."""
-    try:
-        return bool(json.loads(CONFIG_PATH.read_text(encoding="utf-8")).get("disable_algodata"))
-    except (OSError, ValueError):
-        return False
-
-
 def network_mode(generate_ip=False):
-    return ("vpn" if generate_ip else "direct") if algodata_disabled() else "algodata"
+    return "vpn" if generate_ip else "direct"
 
 
 def filter_proxy_extensions(paths, generate_ip=False, profile_proxy=False):
     """Giữ các extension VPN cần thiết: Khi sinh IP (generate_ip), nạp cả 1ClickVPN và UrbanVPN để có thể tự động fallback."""
-    proxy_off = algodata_disabled()
-
     oneclick_manifest = CONFIG_PATH.parent / "extensions" / "1clickvpn" / "manifest.json"
     urban_manifest = CONFIG_PATH.parent / "extensions" / "urbanvpn" / "manifest.json"
     try:
@@ -114,7 +104,7 @@ def filter_proxy_extensions(paths, generate_ip=False, profile_proxy=False):
             canonical = str(oneclick_manifest.parent.resolve()) if is_oneclick else str(urban_manifest.parent.resolve())
             allowed.append(canonical)
             continue
-        elif proxy_off and "proxy" in permissions:
+        elif "proxy" in permissions:
             continue
         allowed.append(str(resolved))
 
@@ -138,7 +128,7 @@ def get_global_args(proxy=None, engine=None, generate_ip=False, profile_proxy=Fa
         if config_path.exists():
             cfg = json.loads(config_path.read_text(encoding="utf-8"))
             extra = []
-            if cfg.get("disable_algodata") and not generate_ip and not profile_proxy:
+            if not generate_ip and not profile_proxy:
                 extra.append("--no-proxy-server")
             if selected_engine != "cloakbrowser":
                 extra.append("--disable-features=DisableLoadExtensionCommandLineSwitch")
@@ -172,30 +162,12 @@ def get_global_args(proxy=None, engine=None, generate_ip=False, profile_proxy=Fa
     except:
         pass
     fallback = ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--enforce-webrtc-ip-permission-check"]
-    if algodata_disabled() and not generate_ip and not profile_proxy:
+    if not generate_ip and not profile_proxy:
         fallback.append("--no-proxy-server")
     if selected_engine != "cloakbrowser":
         fallback.insert(0, "--disable-features=DisableLoadExtensionCommandLineSwitch")
     return fallback
 
 def get_algo_proxy(profile_name: str) -> dict:
-    import json
-    from pathlib import Path
-    if algodata_disabled():
-        return None
-
-    import hashlib
-    # 8-char session id from profile name for sticky session. Append _v2 for fresh IPs.
-    sessid = hashlib.md5((profile_name or "default").encode('utf-8') + b"_v2").hexdigest()[:8]
-    countries = ['us', 'jp', 'kr', 'de']
-    idx = int(hashlib.md5((profile_name + "_country").encode('utf-8')).hexdigest(), 16) % len(countries)
-    country = countries[idx]
-    
-    sub_key = "QCI7yt83XsaSqv"
-    username = f"{sub_key}__cr.{country}__sessid.{sessid}"
-    
-    return {
-        "server": "http://gw.algoinfra.network:23000",
-        "username": username,
-        "password": sub_key
-    }
+    """Legacy callers have no implicit proxy; explicit profile proxies take precedence."""
+    return None

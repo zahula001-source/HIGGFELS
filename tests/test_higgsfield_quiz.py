@@ -86,6 +86,22 @@ class QuizTests(unittest.TestCase):
         self.assertEqual(self.page.evaluate("window.selections"), 1)
         self.assertEqual(self.page.evaluate("window.wrongClicks"), 0)
 
+    def test_problem_question_selects_even_if_continue_is_enabled(self):
+        self.page.set_content('''<h1>What’s your biggest problem<br>when creating with AI?</h1>
+            <button onclick="this.setAttribute('aria-pressed','true')">Cost and access<span>Paying for many tools</span></button>
+            <button onclick="document.querySelector('h1').textContent='Next step'">Continue</button>''')
+        handle_quiz_step(self.page, self.state, self.logs.append)
+        self.assertEqual(self.page.locator('button').first.get_attribute('aria-pressed'), 'true')
+        self.assertEqual(self.page.locator('h1').inner_text(), 'Next step')
+
+    def test_special_offer_is_skipped(self):
+        self.page.set_content('''<h1>Enjoy 70% OFF special offer<br>on Plus &amp; Ultra Plans</h1>
+            <button onclick="window.purchased=true">Select Offer</button>
+            <button onclick="document.querySelector('h1').textContent='All done'">Skip this offer</button>''')
+        handle_quiz_step(self.page, self.state, self.logs.append)
+        self.assertEqual(self.page.locator('h1').inner_text(), 'All done')
+        self.assertIsNone(self.page.evaluate('window.purchased'))
+
     def test_desktop_and_mobile_subtitle_and_hidden_duplicate(self):
         for width in (1280, 390):
             with self.subTest(width=width):

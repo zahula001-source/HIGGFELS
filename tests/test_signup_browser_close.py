@@ -146,6 +146,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
             int((Path(runtime) / "cdp_port.txt").read_text(encoding="utf-8").strip())
         ] if (Path(runtime) / "cdp_port.txt").exists() else []
         browser_module.running_lock = threading.Lock()
+        browser_module.profile_lock = lambda profile_id: threading.RLock()
         self.runner = Mock(pid=123, profile_dir=str(profile_dir))
         self.runner.poll.return_value = None
         browser_module.running_browsers = {self.profile.id: self.runner}
@@ -161,6 +162,9 @@ class SignupBrowserCloseTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("signup_profiles_under_test", source)
         self.api = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.api)
+        j2_proxy = patch("app.services.j2proxy.profile_for_launch", side_effect=lambda profile: (profile, False))
+        j2_proxy.start()
+        self.addCleanup(j2_proxy.stop)
 
         self.page = RecoveryPage()
         self.context = SimpleNamespace(pages=[self.page])
@@ -192,7 +196,6 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.api.fetch_roundcube_messages = Mock(side_effect=self.api.MailboxAccessDenied("denied"))
         self.api.read_code_in_fviainboxes_tab = Mock(return_value="123456")
         self.api.read_free_gens = Mock(return_value={"count": 1, "enabled": True, "disabled": False})
-        self.api.has_seedance_free_seconds_offer = Mock(return_value=False)
         self.api.read_quality = Mock(return_value="480p")
         self.output = io.StringIO()
 
@@ -641,20 +644,16 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.close_profile.assert_not_called()
         self.assertIn("theo yêu cầu", self.output.getvalue())
 
-    def test_seedance_offer_after_all_models_miss_and_closes_chrome(self):
-        self.api.has_seedance_free_seconds_offer.return_value = True
+    def test_missing_free_gen_rechecks_genjutsu_before_closing(self):
         self.api.read_free_gens.return_value = None
         self.page.goto = Mock(wraps=self.page.goto)
-        self.start_signup(keep_open=True)
+        self.start_signup(keep_open=False)
 
         self.run_worker()
 
-        self.api.has_seedance_free_seconds_offer.assert_called_once_with(
-            self.page, timeout_ms=self.api.FREE_GEN_OFFER_WAIT_MS,
-        )
-        self.assertEqual(self.api.read_free_gens.call_count, 5)
+        self.assertEqual(self.api.read_free_gens.call_count, 6)
         self.assertEqual(self.page.goto.call_args_list[-1].args[0], VIDEO_URL)
-        self.assertEqual(self.profile.notes, "seedance 2.5-60s")
+        self.assertEqual(self.profile.notes, "không free")
         self.close_profile.assert_called_once_with(self.profile.id)
 
     def test_waits_and_closes_manual_chrome_only_after_five_wrong_code_errors(self):
@@ -827,13 +826,12 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.api.read_free_gens.return_value = None
         self.start_signup(keep_open=False)
         self.run_worker()
-        self.assertEqual(self.api.read_free_gens.call_count, 5)
+        self.assertEqual(self.api.read_free_gens.call_count, 6)
         self.assertEqual(self.profile.notes, "không free")
         self.close_profile.assert_called_once_with(self.profile.id)
 
     def test_check_free_gen_falls_back_to_happy_wan(self):
         self.page.recover_otp = False
-        self.api.has_seedance_free_seconds_offer.return_value = True
         self.api.read_free_gens.side_effect = [
             None,
             None,
@@ -846,11 +844,10 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.start_signup(keep_open=False)
         self.run_worker()
         self.assertEqual(self.api.read_free_gens.call_count, 4)
-        self.api.has_seedance_free_seconds_offer.assert_not_called()
         self.assertEqual(self.profile.notes, "free gen 1 720p happy-wan")
         self.close_profile.assert_called_once_with(self.profile.id)
 
-    def test_homepage_login_stall_retries_then_keeps_automatic_session_open(self):
+    def test_homepage_login_stall_retries_then_closes_automatic_session(self):
         self.page.recover_otp = False
         self.page.evaluate = Mock(return_value="Login")
         self.api.wait_video_login_state.return_value = False
@@ -863,6 +860,19 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.manager._save.assert_called_once()
         self.assertIn("sau 5 lần thử", self.output.getvalue())
         self.assertIn("trang có thể vẫn đang tải", self.output.getvalue())
+        self.close_profile.assert_called_once_with(self.profile.id)
+        self.playwright.stop.assert_called_once()
+
+    def test_homepage_login_stall_preserves_manual_session(self):
+        self.page.recover_otp = False
+        self.page.evaluate = Mock(return_value="Login")
+        self.api.wait_video_login_state.return_value = False
+        self.api.video_login_state = Mock(return_value=False)
+        self.start_signup(manual_open=True)
+
+        self.run_worker()
+
+        self.assertEqual(self.profile.notes, "⚠️ Cần đăng nhập thủ công")
         self.close_profile.assert_not_called()
         self.playwright.stop.assert_not_called()
 
@@ -886,8 +896,8 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.api.read_free_gens.return_value = None
         self.start_signup(manual_open=True)
         self.run_worker()
-        self.assertEqual(self.api.read_free_gens.call_count, 7)
-        self.assertEqual(self.page.reload.call_count, 3)
+        self.assertEqual(self.api.read_free_gens.call_count, 5)
+        self.assertEqual(self.page.reload.call_count, 1)
         self.assertEqual(self.profile.notes, "không free")
         self.close_profile.assert_not_called()
         self.playwright.stop.assert_not_called()
@@ -967,6 +977,23 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.close_profile.assert_called_once_with(self.profile.id)
         self.assertIn("Runner did not stop", self.output.getvalue())
         self.assertNotIn("Đã đóng Chrome", self.output.getvalue())
+
+    def test_old_signup_worker_does_not_close_a_new_runner(self):
+        self.page.recover_otp = False
+        self.start_signup(keep_open=False)
+        new_runner = Mock(pid=456, poll=Mock(return_value=None))
+        self.api.running_browsers[self.profile.id] = new_runner
+        self.api._signup_runner_owners[self.profile.id] = new_runner
+        new_result = {"result_id": "new"}
+        self.api._signup_last_results[self.profile.id] = new_result
+
+        with redirect_stdout(self.output):
+            self.worker()
+
+        self.close_profile.assert_not_called()
+        self.assertIs(self.api.running_browsers[self.profile.id], new_runner)
+        self.assertIs(self.api._signup_last_results[self.profile.id], new_result)
+        self.assertNotIn("result_done", new_result)
 
     def test_original_manual_button_request_is_recognized_without_new_flag(self):
         req = self.api.LaunchRequest(
@@ -1053,7 +1080,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.assertEqual(self.profile.notes, 'free gen 1 480p')
         self.close_profile.assert_called_once_with(self.profile.id)
 
-    def test_incomplete_login_keeps_chrome_without_claiming_success(self):
+    def test_incomplete_login_closes_chrome_without_claiming_success(self):
         self.page.recover_otp = False
         self.api.wait_video_login_state.return_value = None
         self.profile.notes = 'existing tag'
@@ -1071,7 +1098,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
 
         continue_button.click.assert_called_once()
         self.assertEqual(self.profile.notes, "⚠️ Cần đăng nhập thủ công")
-        self.close_profile.assert_not_called()
+        self.close_profile.assert_called_once_with(self.profile.id)
         self.api.read_free_gens.assert_not_called()
         self.assertNotIn('sau khi hoàn tất cập nhật', self.output.getvalue())
 
@@ -1120,6 +1147,20 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.assertIn('backup@fviainboxes.com', self.page.filled)
         self.assertEqual(self.profile.notes, 'free gen 1 480p')
         self.assertNotIn('tải lại trang video', self.output.getvalue())
+
+    def test_logged_out_video_closes_after_five_login_restarts(self):
+        self.page.recover_otp = False
+        self.api.wait_video_login_state.side_effect = [True] + [False] * 20
+        self.api.video_login_state = Mock(return_value=False)
+        self.api.restart_higgsfield_login = Mock(return_value=(self.page, 'waiting'))
+        self.start_signup(keep_open=False)
+        with patch('app.services.signup_stall.SignupStallTracker.retry', return_value=False):
+            self.run_worker()
+
+        self.assertIn('Login chưa thành công sau 5 lần', self.output.getvalue())
+        self.assertEqual(self.profile.notes, '⚠️ Cần đăng nhập thủ công')
+        self.close_profile.assert_called_once_with(self.profile.id)
+        self.playwright.stop.assert_called_once()
 
     def test_relogin_continues_when_higgsfield_signin_tab_loads_slowly(self):
         self.page.recover_otp = False

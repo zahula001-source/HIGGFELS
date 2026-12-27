@@ -17,18 +17,17 @@ from app.manager import ProfileManager
 from app.models import Profile
 
 class FreeGenTagPersistenceTests(unittest.TestCase):
-    def test_missing_controls_allow_seedance_offer_to_replace_old_tag(self):
+    def test_missing_controls_recheck_genjutsu_before_replacing_old_tag(self):
         import app.api.profiles as api
         page = Mock(url="https://higgsfield.ai/ai/video?model=genjutsu")
         with patch.object(api, "manager") as manager, \
              patch.object(api, "navigate_higgsfield", side_effect=lambda page, url, **kwargs: setattr(page, "url", url)), \
-             patch.object(api, "read_free_gens", return_value=None), \
-             patch.object(api, "has_seedance_free_seconds_offer", return_value=True) as gift:
+             patch.object(api, "read_free_gens", return_value=None) as read:
             manager.get_profile.return_value.notes = "free gen 1 720p"
             manager.update_notes.return_value = True
-            self.assertEqual(api.check_free_gen_full_flow(page, "test"), api.SEEDANCE_FREE_SECONDS_TAG)
-            gift.assert_called_once()
-            manager.update_notes.assert_called_once_with("test", api.SEEDANCE_FREE_SECONDS_TAG)
+            self.assertEqual(api.check_free_gen_full_flow(page, "test"), "không free")
+            self.assertEqual(read.call_count, 5)
+            manager.update_notes.assert_called_once_with("test", "không free")
 
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory(prefix="test_pm_")
@@ -118,12 +117,10 @@ class FreeGenTagPersistenceTests(unittest.TestCase):
                 mock_page.url = "https://higgsfield.ai/ai/video?model=genjutsu"
                 
                 with patch.object(profiles_api, "read_free_gens", return_value={"count": 1, "disabled": False}), \
-                     patch.object(profiles_api, "has_seedance_free_seconds_offer", return_value=True) as gift, \
                      patch.object(profiles_api, "read_quality", return_value="720p"):
                     
                     res = profiles_api.check_free_gen_full_flow(mock_page, "test-p1")
                     self.assertEqual(res, "free gen 1 720p")
-                    gift.assert_not_called()
                     mock_page.reload.assert_not_called()
                     
                     # Kiểm tra notes đã được lưu vào profile trên đĩa
@@ -153,7 +150,6 @@ class FreeGenTagPersistenceTests(unittest.TestCase):
                 with patch.object(profiles_api, "read_free_gens", side_effect=[
                     None, None, {"count": 2, "disabled": False},
                 ]) as mock_read, \
-                     patch.object(profiles_api, "has_seedance_free_seconds_offer", return_value=False), \
                      patch.object(profiles_api, "read_quality", return_value="720p"), \
                      patch.object(profiles_api, "navigate_higgsfield", side_effect=lambda page, url, **kwargs: setattr(page, "url", url)) as navigate:
                     

@@ -54,7 +54,6 @@ from app.services.higgsfield_login import (
     has_higgsfield_login_dialog,
     start_higgsfield_microsoft_fallback,
     restart_higgsfield_login,
-    has_seedance_free_seconds_offer,
     video_login_state,
     wait_video_login_state,
     read_free_gens,
@@ -65,6 +64,131 @@ from app.services.higgsfield_quiz import handle_quiz_step
 from app.services.browser_navigation import navigate_higgsfield
 
 router = APIRouter()
+
+
+class J2PoolKey(BaseModel):
+    id: str = ""
+    key: str = ""
+
+
+class J2Settings(BaseModel):
+    enabled: bool = False
+    mode: str = "shared"
+    shared_key: Optional[str] = None
+    pool_keys: Optional[List[J2PoolKey]] = None
+    pool_batch_size: Optional[int] = None
+    pool_parallel: Optional[bool] = None
+
+
+class J2ProfileKey(BaseModel):
+    key: str = ""
+
+
+def _j2_error(error):
+    raise HTTPException(status_code=400, detail=str(error)) from None
+
+
+def _j2_local_only(request: Request):
+    from urllib.parse import urlsplit
+    if not request.client or request.client.host not in ("127.0.0.1", "::1"):
+        raise HTTPException(403, "Cài đặt J2Proxy chỉ dùng được trên máy chạy tool.")
+    origin = request.headers.get("origin")
+    if origin:
+        parsed = urlsplit(origin)
+        if parsed.scheme not in ("http", "https") or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+            raise HTTPException(403, "Nguồn truy cập J2Proxy không hợp lệ.")
+
+
+@router.get("/api/j2proxy")
+def j2_settings(request: Request):
+    _j2_local_only(request)
+    from app.services import j2proxy
+    try:
+        return j2proxy.public_config()
+    except j2proxy.J2ProxyError as error:
+        _j2_error(error)
+
+
+@router.put("/api/j2proxy")
+def j2_update_settings(settings: J2Settings, request: Request):
+    _j2_local_only(request)
+    from app.services import j2proxy
+    try:
+        keys = None if settings.pool_keys is None else [item.model_dump() for item in settings.pool_keys]
+        return j2proxy.update_config(settings.enabled, settings.mode, settings.shared_key, keys,
+                                     settings.pool_batch_size, settings.pool_parallel)
+    except j2proxy.J2ProxyError as error:
+        _j2_error(error)
+
+
+@router.put("/api/j2proxy/profiles/{profile_id}/key")
+def j2_set_profile_key(profile_id: str, data: J2ProfileKey, request: Request):
+    _j2_local_only(request)
+    from app.services import j2proxy
+    if not manager.get_profile(profile_id):
+        raise HTTPException(404, "Profile not found")
+    try:
+        j2proxy.set_profile_key(profile_id, data.key)
+        return {"ok": True}
+    except j2proxy.J2ProxyError as error:
+        _j2_error(error)
+
+
+@router.get("/api/j2proxy/key")
+def j2_get_saved_key(request: Request, mode: str = "shared", profile_id: Optional[str] = None):
+    _j2_local_only(request)
+    from app.services import j2proxy
+    if mode == "profile" and profile_id and not manager.get_profile(profile_id):
+        raise HTTPException(404, "Profile not found")
+    try:
+        return JSONResponse({"key": j2proxy.saved_key(mode, profile_id)},
+                            headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+    except j2proxy.J2ProxyError as error:
+        _j2_error(error)
+
+
+@router.get("/api/j2proxy/pool-keys")
+def j2_get_pool_keys(request: Request):
+    _j2_local_only(request)
+    from app.services import j2proxy
+    try:
+        return JSONResponse({"keys": j2proxy.saved_pool_keys()},
+                            headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+    except j2proxy.J2ProxyError as error:
+        _j2_error(error)
+
+
+@router.post("/api/j2proxy/check")
+@router.post("/api/j2proxy/rotate")
+def j2_action(request: Request, profile_id: Optional[str] = None, pool_key_id: Optional[str] = None):
+    _j2_local_only(request)
+    from app.services import j2proxy
+    if profile_id and not manager.get_profile(profile_id):
+        raise HTTPException(404, "Profile not found")
+    try:
+        return j2proxy.check_or_rotate(profile_id, rotate=request.url.path.endswith("/rotate"), pool_key_id=pool_key_id)
+    except j2proxy.J2ProxyError as error:
+        _j2_error(error)
+
+
+@router.post("/api/j2proxy/auto-rotate-shared")
+def j2_auto_rotate_shared(request: Request):
+    _j2_local_only(request)
+    from app.services import j2proxy
+    try:
+        return j2proxy.auto_rotate_shared()
+    except j2proxy.J2ProxyError as error:
+        _j2_error(error)
+
+
+@router.post("/api/j2proxy/auto-rotate-pool/{key_id}")
+def j2_auto_rotate_pool(key_id: str, request: Request):
+    _j2_local_only(request)
+    from app.services import j2proxy
+    try:
+        return j2proxy.auto_rotate_pool(key_id)
+    except j2proxy.J2ProxyError as error:
+        _j2_error(error)
 
 
 def _is_higgsfield_sso_callback(url: str) -> bool:
@@ -756,7 +880,21 @@ def _launch_profile_request(profile_id: str, req: LaunchRequest = None):
             with _signup_lock:
                 if profile_id in _running_signups:
                     raise HTTPException(409, "Profile đang đăng nhập. Hãy đợi tác vụ kết thúc rồi mở lại.")
-    result = launch_profile_with_fallback(profile, req)
+    from app.services import j2proxy
+    try:
+        pool_key_id = getattr(req, "j2_pool_key_id", None)
+        reservation = j2proxy.reserve_pool_launch(profile_id, pool_key_id)
+        try:
+            profile, j2_enabled = (j2proxy.profile_for_launch(profile, pool_key_id)
+                                   if pool_key_id else j2proxy.profile_for_launch(profile))
+            if j2_enabled and req:
+                req.generate_ip = False
+                req.generate_hma = False
+            result = launch_profile_with_fallback(profile, req)
+        finally:
+            j2proxy.release_pool_launch(reservation)
+    except j2proxy.J2ProxyError as error:
+        _j2_error(error)
     
     if result["status"] in ["launched", "already_running"]:
         if manual_open:
@@ -1082,6 +1220,7 @@ def get_logs(profile_id: str):
 _running_signups = set()
 _signup_options = {}
 _signup_runner_owners = {}
+_signup_last_results = {}
 _manual_open_sessions = {}
 _signup_lock = threading.Lock()
 
@@ -1129,12 +1268,20 @@ def get_profile_signup_status(profile_id: str):
     """Kiểm tra trạng thái tạo acc / running của profile phục vụ chế độ Tạo 1:1"""
     _clear_stale_signup_state(profile_id)
     running = is_running(profile_id)
-    signing_up = (profile_id in _running_signups)
+    with _signup_lock:
+        signing_up = (profile_id in _running_signups)
+        result = _signup_last_results.get(profile_id)
+        result_done = bool(result and result.get("result_done"))
+        result_tag = result.get("result_tag") if result_done else None
+        result_id = result.get("result_id") if result else None
     return {
         "ok": True,
         "profile_id": profile_id,
         "running": running,
-        "signing_up": signing_up
+        "signing_up": signing_up,
+        "result_done": result_done,
+        "result_tag": result_tag,
+        "result_id": result_id,
     }
 
 def extract_profile_decrypted_cookies(candidate_dirs) -> list:
@@ -1470,12 +1617,10 @@ async def import_lite_session_endpoint(file: UploadFile = File(...)):
     }
 
 
-SEEDANCE_FREE_SECONDS_TAG = "seedance 2.5-60s"
 FREE_GEN_FIRST_WAIT_MS = 8000
 FREE_GEN_RETRY_WAIT_MS = 20000
 FREE_GEN_MANUAL_FIRST_WAIT_MS = 12000
 FREE_GEN_NEGATIVE_GRACE_MS = 5000
-FREE_GEN_OFFER_WAIT_MS = 2000
 FREE_GEN_OTHER_SETTLE_MS = 1000
 FREE_GEN_OTHER_READ_MS = 3000
 FREE_GEN_OTHER_GRACE_MS = 750
@@ -1607,8 +1752,19 @@ def check_free_gen_full_flow(
             incomplete = True
             continue
         except Exception as e:
-            print(f"[{profile_id}] Chưa kiểm tra xong {url}, giữ tag hiện tại: {e}")
-            return None
+            if is_genjutsu:
+                print(f"[{profile_id}] Chưa kiểm tra xong Genjutsu, giữ tag hiện tại: {e}")
+                return None
+            from urllib.parse import urlsplit
+            current = urlsplit(page.url)
+            if _is_microsoft_auth_url(page.url) or (
+                current.hostname == "higgsfield.ai"
+                and (current.path.startswith("/auth/") or current.path == "/quiz")
+            ):
+                return None
+            print(f"[{profile_id}] Chưa kiểm tra được {url}; tiếp tục model còn lại: {e}")
+            incomplete = True
+            continue
         if tag:
             try:
                 _require_requested_model(url)
@@ -1620,30 +1776,58 @@ def check_free_gen_full_flow(
             print(f"[{profile_id}] Đã nhận diện {tag}.")
             return _save_tag(tag)
 
-    # Hộp quà Seedance nằm trên Genjutsu thường.
+    # Check Genjutsu once more after the other models before saving a negative.
     try:
         if page.url != HIGGSFIELD_VIP_URL:
-            navigate_higgsfield(page, HIGGSFIELD_VIP_URL, attempts=1, timeout_ms=FREE_GEN_OTHER_NAVIGATION_MS)
+            navigate_higgsfield(page, HIGGSFIELD_VIP_URL)
+        page.wait_for_timeout(max(page_settle_ms, FREE_GEN_GENJUTSU_SETTLE_MS))
         _require_requested_model(HIGGSFIELD_VIP_URL)
-        has_offer = has_seedance_free_seconds_offer(page, timeout_ms=FREE_GEN_OFFER_WAIT_MS)
+        info = read_free_gens(
+            page, timeout_ms=timeout_ms, enable=False,
+            negative_grace_ms=max(negative_grace_ms, FREE_GEN_GENJUTSU_NEGATIVE_GRACE_MS),
+        )
+        _require_requested_model(HIGGSFIELD_VIP_URL)
+        tag = _eval_free_info(info)
+        _require_requested_model(HIGGSFIELD_VIP_URL)
     except Exception as e:
-        print(f"[{profile_id}] Chưa kiểm tra được hộp quà, giữ tag hiện tại: {e}")
+        print(f"[{profile_id}] Chưa kiểm tra lại được Genjutsu, giữ tag hiện tại: {e}")
         return None
-    if has_offer:
-        return _save_tag(SEEDANCE_FREE_SECONDS_TAG)
+    if tag:
+        return _save_tag(tag)
     if incomplete:
-        print(f"[{profile_id}] Chưa đọc đủ trạng thái Free Gen sau khi tải lại; giữ tag hiện tại.")
-        return None
+        print(f"[{profile_id}] Genjutsu không thấy Free Gen; một số model phụ chưa kiểm tra được, gắn không free.")
     return _save_tag("không free")
 
 
 @router.post("/api/profiles/{profile_id}/auto-signup")
-def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: bool = False, generate_hma: bool = False, hma_region: str = "europe", engine: str = "chrome", manual_open: bool = False):
+def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: bool = False, generate_hma: bool = False, hma_region: str = "europe", engine: str = "chrome", manual_open: bool = False, j2_pool_key_id: Optional[str] = None):
+    from app.services import j2proxy
+    try:
+        reservation = j2proxy.reserve_pool_launch(profile_id, j2_pool_key_id)
+    except j2proxy.J2ProxyError as error:
+        _j2_error(error)
+    try:
+        return _auto_signup_endpoint(profile_id, keep_open, generate_ip, generate_hma,
+                                     hma_region, engine, manual_open, j2_pool_key_id)
+    finally:
+        j2proxy.release_pool_launch(reservation)
+
+
+def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: bool = False, generate_hma: bool = False, hma_region: str = "europe", engine: str = "chrome", manual_open: bool = False, j2_pool_key_id: Optional[str] = None):
     import threading
     from pathlib import Path
 
     profile = manager.get_profile(profile_id)
     if not profile: raise HTTPException(404, "Profile not found")
+    from app.services import j2proxy
+    try:
+        profile, j2_enabled = (j2proxy.profile_for_launch(profile, j2_pool_key_id)
+                               if j2_pool_key_id else j2proxy.profile_for_launch(profile))
+    except j2proxy.J2ProxyError as error:
+        _j2_error(error)
+    if j2_enabled:
+        generate_ip = False
+        generate_hma = False
     _clear_stale_signup_state(profile_id)
     from app.browser import profile_debug_ports, profile_runtime_dir
     runtime_dir = profile_runtime_dir(profile, engine)
@@ -1669,8 +1853,10 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
             print(f"Bỏ qua: Auto signup cho profile {profile_id} đã đang chạy.")
             return {"ok": True, "message": "Auto Login đã đang chạy."}
         _running_signups.add(profile_id)
-        signup_options = {"keep_open": keep_open or manual_open, "manual_open": manual_open}
+        from uuid import uuid4
+        signup_options = {"keep_open": keep_open or manual_open, "manual_open": manual_open, "result_id": uuid4().hex}
         _signup_options[profile_id] = signup_options
+        _signup_last_results[profile_id] = signup_options
 
     try:
         ensure_profile_network_mode(profile, generate_ip=generate_ip, engine=engine)
@@ -1909,7 +2095,10 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                     nonlocal needs_manual_login
                     needs_manual_login = True
                     set_watchdog_note("⚠️ Cần đăng nhập thủ công")
-                    print(f"{reason}. Giữ Chrome mở để đăng nhập thủ công.")
+                    with _signup_lock:
+                        leave_open = signup_options.get("keep_open", False) or signup_options.get("manual_open", False)
+                    action = "Giữ Chrome mở để đăng nhập thủ công" if leave_open else "Đóng Chrome sau khi dừng tự động"
+                    print(f"{reason}. {action}.")
 
                 # A slow Higgsfield response is common during startup.  Do not
                 # treat the first missing sign-in button as a terminal failure.
@@ -2061,13 +2250,6 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             "Login entry did not reach sign-in sau "
                             f"{max_login_entry_retries} lần thử"
                         )
-                        # This is commonly a slow/blocked navigation rather
-                        # than a credential failure.  Keep the browser open so
-                        # the user can see the page finish loading and retry
-                        # manually instead of losing the session window.
-                        keep_open = True
-                        with _signup_lock:
-                            signup_options["keep_open"] = True
                         leave_chrome_for_manual_login(
                             f"{reason}; trang có thể vẫn đang tải"
                         )
@@ -2437,6 +2619,15 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                 # === Vòng lặp toàn cầu xử lý các trang sau khi đăng nhập (Quiz, Yes/Accept, FIDO, Turnstile) ===
                 print("Handling post-login popups...")
                 quiz_state = {}
+                from app.services.signup_stall import SignupStallTracker
+                stall_tracker = SignupStallTracker()
+                quiz_retried_steps = set()
+                def close_after_stall():
+                    nonlocal keep_open
+                    if not signup_options.get("manual_open"):
+                        keep_open = False
+                        with _signup_lock:
+                            signup_options["keep_open"] = False
                 captcha_active = False
                 keep_open_before_captcha = keep_open
                 callback_reloads = 0
@@ -3226,7 +3417,14 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                 login_restarts = 0
                 video_login_reloaded = False
                 known_login_pages = list(context.pages)
-                for _ in range(720):
+                for watchdog_iteration in range(1440):
+                    if watchdog_iteration == 720 and not signup_options.get("manual_open"):
+                        print("Watchdog: hết lượt chờ, tải lại trang và kiểm tra lại trước khi dừng.")
+                        try:
+                            page.reload(wait_until="domcontentloaded", timeout=30000)
+                        except Exception as reload_error:
+                            print(f"Watchdog: tải lại chưa hoàn tất: {reload_error}")
+                        quiz_state.clear()
                     next_page = _new_sso_callback_page(page, context, known_login_pages)
                     if next_page is not page:
                         page = next_page
@@ -3244,6 +3442,30 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                     page.wait_for_timeout(500 if _is_quiz else 800)
                     if stop_for_manual_step():
                         return
+
+                    # Detect a screen that stays unchanged even when its handler
+                    # keeps returning early. Manual sessions remain user-controlled.
+                    if not signup_options.get("manual_open") and not passkey_intro_advanced:
+                        try:
+                            signature = page.evaluate("""() => {
+                                const text = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim();
+                                return location.href + '|' + text.replace(/\\d+/g, '#').slice(0, 500);
+                            }""")
+                            action = stall_tracker.check(signature, time.monotonic())
+                            if action == "reload":
+                                print("Watchdog: màn hình bị treo, tải lại trang và kiểm tra lại.")
+                                try:
+                                    page.reload(wait_until="domcontentloaded", timeout=30000)
+                                except Exception as reload_error:
+                                    print(f"Watchdog: tải lại chưa hoàn tất: {reload_error}")
+                                continue
+                            if action == "stop":
+                                set_watchdog_note("⚠️ Hết giờ chờ sau khi tải lại trang")
+                                print("Watchdog: vẫn bị treo sau khi tải lại và kiểm tra lại; dừng tự động.")
+                                close_after_stall()
+                                return
+                        except Exception as stall_error:
+                            print(f"Watchdog: chưa kiểm tra được trạng thái trang: {stall_error}")
                     
                     # Vòng lặp chính xử lý các form bật lên
                     
@@ -3546,6 +3768,14 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             and signin_url.path.rstrip('/') == '/auth/sign-in'):
                         login_restarts += 1
                         if login_restarts > 5:
+                            if stall_tracker.retry("login-restarts"):
+                                print("Watchdog: đăng nhập chưa mở được, tải lại và thử lại.")
+                                try:
+                                    page.reload(wait_until="domcontentloaded", timeout=30000)
+                                except Exception as reload_error:
+                                    print(f"Watchdog: tải lại chưa hoàn tất: {reload_error}")
+                                login_restarts = 0
+                                continue
                             leave_chrome_for_manual_login("Không mở được đăng nhập sau 5 lần thử")
                             return
                         page, restart_status = restart_higgsfield_login(page, context)
@@ -3605,6 +3835,14 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                         video_login_reloaded = False
                         login_restarts += 1
                         if login_restarts > 5:
+                            if stall_tracker.retry("login-restarts"):
+                                print("Watchdog: đăng nhập chưa thành công, tải lại và thử lại.")
+                                try:
+                                    page.reload(wait_until="domcontentloaded", timeout=30000)
+                                except Exception as reload_error:
+                                    print(f"Watchdog: tải lại chưa hoàn tất: {reload_error}")
+                                login_restarts = 0
+                                continue
                             print("Login chưa thành công sau 5 lần khởi động lại luồng.")
                             leave_chrome_for_manual_login("Không mở được đăng nhập sau 5 lần thử")
                             return
@@ -3693,8 +3931,19 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
 
                         quiz_elapsed = time.monotonic() - quiz_state.get("step_since", time.monotonic())
                         if quiz_elapsed >= 45:
+                            quiz_step = quiz_state.get("step", page.url)
+                            if quiz_step not in quiz_retried_steps:
+                                quiz_retried_steps.add(quiz_step)
+                                print("Quiz: hết thời gian chờ, tải lại trang và kiểm tra lại.")
+                                try:
+                                    page.reload(wait_until="domcontentloaded", timeout=30000)
+                                except Exception as reload_error:
+                                    print(f"Quiz: tải lại chưa hoàn tất: {reload_error}")
+                                quiz_state.clear()
+                                continue
                             set_watchdog_note("⚠️ Higgsfield: quiz chưa hoàn tất")
                             print(f"Quiz: hết thời gian chờ ({int(quiz_elapsed)}s) khi vẫn đang ở bước onboarding.")
+                            close_after_stall()
                             return
                         continue
 
@@ -4070,6 +4319,13 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             print("Clicked Yes / Accept via JS fallback")
                             continue
 
+                else:
+                    if not captcha_active and not signup_options.get("manual_open"):
+                        set_watchdog_note("⚠️ Hết giờ chờ sau khi tải lại trang")
+                        print("Watchdog: không hoàn tất sau khi tải lại và kiểm tra lại.")
+                        close_after_stall()
+                        return
+
                 if captcha_active:
                     if signup_options.get("manual_open"):
                         keep_open = True
@@ -4120,29 +4376,43 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                 except Exception as login_error:
                     print(f"Lỗi kiểm tra đăng nhập: {login_error}")
         except Exception as e:
-            print(f"Auto signup FATAL err: {e}")
+            if signup_options.get("cancelled_by_browser_close") or (signup_runner is not None and signup_runner.poll() is not None):
+                print("Chrome đã đóng; dừng luồng tạo acc của phiên đó.")
+            else:
+                print(f"Auto signup FATAL err: {e}")
         finally:
+            # Publish this worker's own result, never the profile's old tag.
+            # A newer signup replaces this object and cannot be overwritten by
+            # a late worker finishing after its browser was closed.
+            with _signup_lock:
+                if _signup_last_results.get(profile_id) is signup_options:
+                    signup_options["result_tag"] = free_gen_tag
+                    signup_options["result_done"] = True
             if signup_runner is not None and signup_runner.poll() is not None:
                 keep_open = False
-            elif close_after_recovery_retries or free_gen_tag == SEEDANCE_FREE_SECONDS_TAG:
+            elif close_after_recovery_retries:
                 keep_open = False
-            elif needs_manual_login or signup_options.get("manual_open"):
+            elif signup_options.get("manual_open"):
                 keep_open = True
             else:
                 with _signup_lock:
                     keep_open = signup_options.get("keep_open", False)
 
             try:
-                # A slow login/navigation path deliberately sets keep_open so
-                # the visible Chrome session can finish loading.  Do not stop
-                # Playwright merely because the automatic task has not yet
-                # reached the video page.
                 if not keep_open:
                     p.stop()
             except: pass
             try:
                 if not keep_open:
-                    close_result = close_profile(profile.id)
+                    # Serialize cleanup with a new launch and never close its runner.
+                    from app.browser import profile_lock
+                    with profile_lock(profile.id):
+                        with running_lock:
+                            current_runner = running_browsers.get(profile.id)
+                        if current_runner is signup_runner:
+                            close_result = close_profile(profile.id)
+                        else:
+                            close_result = {"status": "superseded"}
                     if close_result.get("status") == "closed":
                         if free_gen_tag is not None or login_state is True:
                             print(f"Đã đóng Chrome cho profile {profile.name} sau khi hoàn tất cập nhật.")
@@ -4150,6 +4420,8 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
                             print(f"Đã đóng Chrome cho profile {profile.name} sau khi dừng luồng tự động.")
                     elif close_result.get("status") == "not_running":
                         print(f"Chrome cho profile {profile.name} đã đóng trước đó.")
+                    elif close_result.get("status") == "superseded":
+                        print("Phiên Chrome cũ đã kết thúc; không đóng phiên mới.")
                     else:
                         print(f"Không đóng được Chrome cho profile {profile.name}: {close_result.get('message', close_result)}")
                 else:

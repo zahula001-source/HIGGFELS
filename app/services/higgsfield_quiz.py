@@ -19,6 +19,8 @@ QUIZ_OPTIONS = (
     "Personal support & AI educator", "No training on your data", "Shared team workspace",
     "Video", "Visual editing",
     "Cinema studio", "AI Influencer", "Higgsfield Genjutsu", "Seedance 2.5", "Ads Studio",
+    "Cost and access", "Getting started", "Character consistency", "Editing",
+    "Output quality", "Connecting to AI chats",
 )
 
 _SNAPSHOT = r"""options => {
@@ -51,6 +53,8 @@ _SNAPSHOT = r"""options => {
     const heading = headings.find(el => /(?:how do you plan.*use higgsfield|what do you want.*(?:achieve with|try on|create with) higgsfield)/i.test(norm(el.innerText)))
         || headings[0];
     const createQuestion = /^what do you want to create with higgsfield\??$/i.test(norm(heading?.innerText));
+    const problemQuestion = /what['’]s your biggest problem\s+when creating with ai\??/i.test(norm(heading?.innerText));
+    const offer = headings.some(el => /enjoy\s+\d+%\s+off\s+special offer/i.test(norm(el.innerText)));
     const claim = location.origin === 'https://higgsfield.ai' && /^\/quiz\/?$/.test(location.pathname)
         && headings.some(el => /^claim\s+(?:your\s+)?username(?:\b|to get started)/i.test(norm(el.innerText)));
     let root = heading?.closest('[data-quiz-mobile-question="true"]');
@@ -135,7 +139,8 @@ _SNAPSHOT = r"""options => {
     const next = nextCandidates.find(el => {
         const text = norm(el.innerText || el.value || el.textContent);
         return visible(el) && enabled(el) && !el.closest('nav, header')
-            && /^(continue|next|submit|choose(?: an option)?|finish|get started|claim|claim username|claim your username|start|done|let's go)$/i.test(text);
+            && (/^(continue|next|submit|choose(?: an option)?|finish|get started|claim|claim username|claim your username|start|done|let's go)$/i.test(text)
+                || (offer && /^skip this offer$/i.test(text)));
     });
     if (next) next.setAttribute('data-hf-quiz-next', 'true');
     const progress = [...document.querySelectorAll('span, p, div')].find(el => visible(el) && /^\d+\s+of\s+\d+$/i.test(norm(el.innerText)));
@@ -143,7 +148,7 @@ _SNAPSHOT = r"""options => {
         url:location.href,
         step:[location.href, norm(heading?.textContent), norm(progress?.innerText), found.map(item => item.text).sort().join('|')].join('\n'),
         options:found.map(({element, ...item}) => item), next:!!next,
-        claim, consentChecked, completed, requireAnswer:createQuestion,
+        claim, consentChecked, completed, requireAnswer:createQuestion || problemQuestion,
     };
 }"""
 

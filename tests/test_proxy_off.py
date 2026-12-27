@@ -1,4 +1,4 @@
-"""AlgoData OFF must leave 1ClickVPN available."""
+"""Direct connections and explicit VPN/proxy selections stay independent."""
 import asyncio
 import json
 from pathlib import Path
@@ -20,16 +20,24 @@ class AlgoDataOffTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         config = self.root / 'config.json'
-        config.write_text(json.dumps({'disable_algodata': True}), encoding='utf-8')
+        config.write_text('{}', encoding='utf-8')
         setting = patch.object(browser_settings, 'CONFIG_PATH', config)
         setting.start()
         self.addCleanup(setting.stop)
 
-    def test_algo_off_uses_direct_connection_unless_sinh_ip_is_checked(self):
+    def test_direct_connection_unless_sinh_ip_is_checked(self):
         self.assertIsNone(browser_settings.get_algo_proxy('test'))
         for engine in ('chrome', 'cloakbrowser'):
             self.assertIn('--no-proxy-server', browser_settings.get_global_args(engine=engine))
             self.assertNotIn('--no-proxy-server', browser_settings.get_global_args(engine=engine, generate_ip=True))
+
+    def test_legacy_toggle_setting_cannot_activate_old_proxy(self):
+        for value in (False, True):
+            browser_settings.CONFIG_PATH.write_text(json.dumps({'disable_algodata': value}), encoding='utf-8')
+            self.assertEqual(browser_settings.network_mode(), 'direct')
+            self.assertEqual(browser_settings.network_mode(generate_ip=True), 'vpn')
+            self.assertIsNone(browser_settings.get_algo_proxy('test'))
+            self.assertIn('--no-proxy-server', browser_settings.get_global_args())
 
     def test_create_video_keeps_checked_sinh_ip(self):
         from starlette.datastructures import FormData
@@ -321,7 +329,7 @@ class FrontendVpnTests(unittest.TestCase):
                 page = context.pages[0]
                 page.route('http://proxy-ui.test/**', lambda route: route.fulfill(status=200, body='<html></html>'))
                 page.goto('http://proxy-ui.test/')
-                page.set_content('<input id="globalGenerateIp" type="checkbox"><input id="globalDisableAlgoData" type="checkbox" checked>')
+                page.set_content('<input id="globalGenerateIp" type="checkbox">')
                 html = (browser.BASE_DIR / 'static' / 'index.html').read_text(encoding='utf-8')
                 page.add_script_tag(content=html[html.index('function restoreOneClickVpnToggle()'):html.index('async function loadProfiles(){')])
                 page.add_script_tag(content=html[html.index('async function launchProfile('):html.index('async function checkFreeGenProfile(')])
@@ -361,7 +369,6 @@ class FrontendVpnTests(unittest.TestCase):
                 page.route('http://vpn-ui.test/**', lambda route: route.fulfill(status=200, body='<html></html>'))
                 page.goto('http://vpn-ui.test/')
                 page.set_content('''<div><input id="globalGenerateIp" type="checkbox" disabled></div>
-                    <input id="globalDisableAlgoData" type="checkbox" checked>
                     <input id="globalLightweightCache" type="checkbox"><input id="globalBlockMedia" type="checkbox">
                     <textarea id="videoPrompt_t">test</textarea><input id="videoProfileId_t" value="test">
                     <input id="videoDuration_t"><input id="videoRatio_t"><input id="videoGenMode_t" value="motion_transfer">
@@ -375,7 +382,7 @@ class FrontendVpnTests(unittest.TestCase):
                             window.sentGenerateIp = opts.body.get('generate_ip');
                             return {ok:false, json:async()=>({detail:'isolated test'})};
                         }
-                        return {ok:true, json:async()=>({disable_algodata:true})};
+                        return {ok:true, json:async()=>({})};
                     };
                     window.addRecentProfile = () => {};
                 }''')
@@ -396,7 +403,7 @@ class FrontendVpnTests(unittest.TestCase):
                 page.locator('#globalGenerateIp').uncheck()
                 page.evaluate('loadBackendConfig()')
                 self.assertFalse(page.locator('#globalGenerateIp').is_checked())
-                print('PASS: AlgoData OFF leaves Sinh IP available; Create Video sends generate_ip=true', flush=True)
+                print('PASS: Sinh IP remains available; Create Video sends generate_ip=true', flush=True)
             finally:
                 context.close()
 

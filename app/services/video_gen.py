@@ -442,8 +442,7 @@ def _open_browser_with_fp(p, profile, ext_path, attempt=1, enable_ext_btn2=False
         pin_active_vpn_extension(runtime_dir)
     except Exception as exc:
         print(f"VPN pin update failed: {exc}")
-    from app.browser_settings import algodata_disabled
-    if algodata_disabled() and not generate_ip and not profile_proxy:
+    if not generate_ip and not profile_proxy:
         from app.extensions import direct_connection_extension
         extension_dirs.append(direct_connection_extension(runtime_dir))
     if extension_dirs:
@@ -899,6 +898,16 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
     if not profile:
         video_tasks[task_id] = {**video_tasks.get(task_id, {}), "status": "error", "message": "Profile not found"}
         return
+
+    from app.services import j2proxy
+    try:
+        profile, j2_enabled = j2proxy.profile_for_launch(profile)
+    except j2proxy.J2ProxyError as error:
+        video_tasks[task_id] = {**video_tasks.get(task_id, {}), "status": "error", "message": str(error)}
+        return
+    if j2_enabled:
+        generate_ip = False
+        generate_hma = False
 
     if enable_ext:
         ext_path = str((Path(BASE_DIR) / "data" / "extensions" / "fingerprint_spoofer").absolute())
@@ -2496,6 +2505,10 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                 break
                 
             if video_tasks.get(task_id, {}).get("cancel_and_gen_requested"):
+                if j2_enabled:
+                    video_tasks[task_id].update(status="error", cancel_and_gen_requested=False,
+                        message="Cancel + Gen chưa hỗ trợ J2Proxy; hãy xoay thủ công và bắt đầu lại.")
+                    return
                 print(f"--- Task {task_id} nhận lệnh Cancel + Gen. Thực thi thao tác...")
                 # Nút Cancel + gen luôn chạy theo quy trình reset toàn bộ browser
                 # và đổi IP trên browser mới, không phụ thuộc checkbox Sinh IP chung.

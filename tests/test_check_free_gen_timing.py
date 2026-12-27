@@ -86,13 +86,11 @@ class FreeGenSlowPageTests(unittest.TestCase):
                 manager = Mock()
                 manager.get_profile.return_value = SimpleNamespace(notes="")
                 manager.update_notes.return_value = True
-                with patch.object(profiles_api, "manager", manager), \
-                     patch.object(profiles_api, "has_seedance_free_seconds_offer") as gift:
+                with patch.object(profiles_api, "manager", manager):
                     tag = profiles_api.check_free_gen_full_flow(page, "fixture")
                 self.assertEqual(tag, "free gen 1 720p")
                 self.assertEqual(calls, [URL])
                 manager.update_notes.assert_called_once_with("fixture", "free gen 1 720p")
-                gift.assert_not_called()
                 self.assertEqual(page.get_by_role("switch").get_attribute("aria-checked"), "false")
             finally:
                 browser.close()
@@ -159,7 +157,7 @@ class SignupFreeGenConfirmationTests(unittest.TestCase):
         self.assertGreaterEqual(page.wait_for_timeout.call_args_list[0].args[0], 10000)
         self.assertEqual(page.url, URL)
 
-    def run_check(self, results, *, saved="ghi chú", offer=False):
+    def run_check(self, results, *, saved="ghi chú"):
         page = Mock(url=URL)
         manager = Mock()
         manager.get_profile.return_value = SimpleNamespace(notes=saved)
@@ -173,14 +171,13 @@ class SignupFreeGenConfirmationTests(unittest.TestCase):
         }
         with patch.object(profiles_api, "manager", manager), \
              patch.object(profiles_api, "navigate_higgsfield", side_effect=lambda page, url, **kwargs: setattr(page, "url", url)), \
-             patch.object(profiles_api, "read_free_gens", side_effect=results) as read, \
-             patch.object(profiles_api, "has_seedance_free_seconds_offer", return_value=offer) as gift:
+             patch.object(profiles_api, "read_free_gens", side_effect=results) as read:
             tag = profiles_api.check_free_gen_full_flow(page, "fixture", **settings)
-        return tag, page, manager, read, gift
+        return tag, page, manager, read
 
     def test_positive_result_stops_even_when_reload_confirmation_requested(self):
         results = [{"count": 1, "quality": "720p"}, {"count": 2, "quality": "720p"}] + [{"count": 0}] * 7
-        tag, page, manager, read, gift = self.run_check(results)
+        tag, page, manager, read = self.run_check(results)
         self.assertEqual(tag, "free gen 1 720p")
         page.reload.assert_not_called()
         self.assertEqual([c.kwargs["timeout_ms"] for c in read.call_args_list], [12000])
@@ -188,7 +185,6 @@ class SignupFreeGenConfirmationTests(unittest.TestCase):
         self.assertFalse(read.call_args.kwargs["enable"])
         self.assertEqual(page.wait_for_timeout.call_args_list, [unittest.mock.call(10000)])
         manager.update_notes.assert_called_once_with("fixture", "free gen 1 720p")
-        gift.assert_not_called()
 
     def test_checks_kling_after_genjutsu_and_happy_wan_without_lite(self):
         page = Mock(url=URL)
@@ -258,43 +254,99 @@ class SignupFreeGenConfirmationTests(unittest.TestCase):
         manager.update_notes.return_value = True
         with patch.object(profiles_api, "manager", manager), \
              patch.object(profiles_api, "navigate_higgsfield", side_effect=lambda page, url, **kwargs: setattr(page, "url", url)), \
-             patch.object(profiles_api, "read_free_gens", return_value=None) as read, \
-             patch.object(profiles_api, "has_seedance_free_seconds_offer", return_value=False):
+             patch.object(profiles_api, "read_free_gens", return_value=None) as read:
             self.assertEqual(profiles_api.check_free_gen_full_flow(page, "fixture"), "không free")
-        self.assertEqual(read.call_count, 4)
+        self.assertEqual(read.call_count, 5)
         manager.update_notes.assert_called_once_with("fixture", "không free")
 
     def test_reloads_twice_when_result_is_still_negative(self):
         results = [{"count": 0}, {"count": 0}, {"count": 1, "quality": "720p"}] + [{"count": 0}] * 7
-        tag, page, manager, read, _ = self.run_check(results)
+        tag, page, manager, read = self.run_check(results)
         self.assertEqual(tag, "free gen 1 720p")
         self.assertEqual(page.reload.call_count, 2)
         self.assertEqual(read.call_count, 3)
         manager.update_notes.assert_called_once_with("fixture", "free gen 1 720p")
 
     def test_missing_controls_replace_old_free_tag_after_full_confirmation(self):
-        tag, page, manager, read, gift = self.run_check([None] * 10, saved="free gen 3 720p")
+        tag, page, manager, read = self.run_check([None] * 10, saved="free gen 3 720p")
         self.assertEqual(tag, "không free")
         self.assertEqual(page.reload.call_count, 2)
-        self.assertEqual(read.call_count, 5)
-        for call in read.call_args_list[3:]:
+        self.assertEqual(read.call_count, 6)
+        for call in read.call_args_list[3:5]:
             self.assertEqual(call.kwargs["timeout_ms"], profiles_api.FREE_GEN_OTHER_READ_MS)
             self.assertEqual(call.kwargs["negative_grace_ms"], profiles_api.FREE_GEN_OTHER_GRACE_MS)
-        self.assertEqual(gift.call_args.kwargs["timeout_ms"], 2000)
+        self.assertEqual(read.call_args.kwargs["timeout_ms"], 25000)
+        self.assertEqual(read.call_args.kwargs["negative_grace_ms"], 10000)
         manager.update_notes.assert_called_once_with("fixture", "không free")
-        gift.assert_called_once()
 
     def test_persistent_negative_can_still_set_no_free(self):
-        tag, page, manager, read, gift = self.run_check([{"count": 0}] * 10)
+        tag, page, manager, read = self.run_check([{"count": 0}] * 10)
         self.assertEqual(tag, "không free")
         self.assertEqual(page.reload.call_count, 2)
-        self.assertEqual(read.call_count, 5)
-        for call in read.call_args_list[3:]:
+        self.assertEqual(read.call_count, 6)
+        for call in read.call_args_list[3:5]:
             self.assertEqual(call.kwargs["timeout_ms"], profiles_api.FREE_GEN_OTHER_READ_MS)
             self.assertEqual(call.kwargs["negative_grace_ms"], profiles_api.FREE_GEN_OTHER_GRACE_MS)
-        self.assertEqual(gift.call_args.kwargs["timeout_ms"], 2000)
+        self.assertEqual(read.call_args.kwargs["timeout_ms"], 25000)
+        self.assertEqual(read.call_args.kwargs["negative_grace_ms"], 10000)
         manager.update_notes.assert_called_once_with("fixture", "không free")
-        gift.assert_called_once()
+
+    def test_final_genjutsu_recheck_can_find_free_gen(self):
+        page = Mock(url=URL)
+        manager = Mock()
+        manager.get_profile.return_value = SimpleNamespace(notes="old")
+        manager.update_notes.return_value = True
+        reads = []
+
+        def read(page, **kwargs):
+            reads.append(page.url)
+            if len(reads) == 6:
+                return {"count": 4, "quality": "720p"}
+            return {"count": 0}
+
+        with patch.object(profiles_api, "manager", manager), \
+             patch.object(profiles_api, "navigate_higgsfield", side_effect=lambda page, url, **kwargs: setattr(page, "url", url)), \
+             patch.object(profiles_api, "read_free_gens", side_effect=read):
+            tag = profiles_api.check_free_gen_full_flow(page, "fixture", confirm_reload=True)
+        self.assertEqual(reads, [
+            URL, URL, URL,
+            "https://higgsfield.ai/ai/video?model=happy-wan",
+            "https://higgsfield.ai/ai/video?model=kling_4_5_preview",
+            URL,
+        ])
+        self.assertEqual(tag, "free gen 4 720p")
+        self.assertEqual(page.wait_for_timeout.call_args.args[0], 10000)
+        manager.update_notes.assert_called_once_with("fixture", tag)
+
+    def test_final_genjutsu_navigation_failure_keeps_old_tag(self):
+        page = Mock(url=URL)
+        manager = Mock()
+        manager.get_profile.return_value = SimpleNamespace(notes="old")
+
+        def navigate(page, url, **kwargs):
+            if url == URL:
+                raise RuntimeError("navigation failed")
+            page.url = url
+
+        with patch.object(profiles_api, "manager", manager), \
+             patch.object(profiles_api, "navigate_higgsfield", side_effect=navigate), \
+             patch.object(profiles_api, "read_free_gens", return_value={"count": 0}):
+            self.assertIsNone(profiles_api.check_free_gen_full_flow(page, "fixture"))
+        manager.update_notes.assert_not_called()
+
+    def test_final_genjutsu_redirect_keeps_old_tag(self):
+        page = Mock(url=URL)
+        manager = Mock()
+        manager.get_profile.return_value = SimpleNamespace(notes="old")
+
+        def navigate(page, url, **kwargs):
+            page.url = "https://higgsfield.ai/auth/sign-in" if url == URL else url
+
+        with patch.object(profiles_api, "manager", manager), \
+             patch.object(profiles_api, "navigate_higgsfield", side_effect=navigate), \
+             patch.object(profiles_api, "read_free_gens", return_value={"count": 0}):
+            self.assertIsNone(profiles_api.check_free_gen_full_flow(page, "fixture"))
+        manager.update_notes.assert_not_called()
 
     def test_reload_failure_does_not_write_a_result(self):
         page = Mock(url=URL)
@@ -305,6 +357,43 @@ class SignupFreeGenConfirmationTests(unittest.TestCase):
              patch.object(profiles_api, "read_free_gens", return_value={"count": 0}):
             self.assertIsNone(profiles_api.check_free_gen_full_flow(page, "fixture", confirm_reload=True))
         manager.update_notes.assert_not_called()
+
+    def test_happy_wan_navigation_failure_still_tags_no_free(self):
+        page = Mock(url=URL)
+        manager = Mock()
+        manager.get_profile.return_value = SimpleNamespace(notes="old tag")
+        manager.update_notes.return_value = True
+
+        def navigate(page, url, **kwargs):
+            if "happy-wan" in url:
+                raise RuntimeError("net::ERR_ABORTED")
+            page.url = url
+
+        with patch.object(profiles_api, "manager", manager), \
+             patch.object(profiles_api, "navigate_higgsfield", side_effect=navigate), \
+             patch.object(profiles_api, "read_free_gens", return_value={"count": 0}):
+            self.assertEqual(profiles_api.check_free_gen_full_flow(page, "fixture"), "không free")
+        manager.update_notes.assert_called_once_with("fixture", "không free")
+
+    def test_happy_wan_failure_still_checks_kling(self):
+        page = Mock(url=URL)
+        manager = Mock()
+        manager.get_profile.return_value = SimpleNamespace(notes="old tag")
+        manager.update_notes.return_value = True
+
+        def navigate(page, url, **kwargs):
+            if "happy-wan" in url:
+                raise RuntimeError("net::ERR_ABORTED")
+            page.url = url
+
+        def read(page, **kwargs):
+            return {"count": 1, "quality": "720p"} if "kling" in page.url else {"count": 0}
+
+        with patch.object(profiles_api, "manager", manager), \
+             patch.object(profiles_api, "navigate_higgsfield", side_effect=navigate), \
+             patch.object(profiles_api, "read_free_gens", side_effect=read):
+            self.assertEqual(profiles_api.check_free_gen_full_flow(page, "fixture"), "free gen 1 720p kling_4_5_preview")
+        manager.update_notes.assert_called_once_with("fixture", "free gen 1 720p kling_4_5_preview")
 
 
 if __name__ == "__main__":

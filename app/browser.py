@@ -284,10 +284,9 @@ def get_chromium_runner_simple(profile_id, profile_name, user_data_dir, proxy_di
     lines.append("        args=args,")
     lines.append("    )")
     code_no_ext = """
-    from app.browser_settings import algodata_disabled, filter_proxy_extensions, get_global_args
-    if algodata_disabled() and not profile_proxy:
+    from app.browser_settings import filter_proxy_extensions, get_global_args
+    if not profile_proxy:
         proxy = None
-        log("Proxy xoay OFF; " + ("chỉ cho phép 1ClickVPN cho Sinh IP" if generate_ip else "kết nối trực tiếp, không proxy"))
     launch_args["args"].extend(get_global_args(proxy, engine=engine, generate_ip=generate_ip, profile_proxy=profile_proxy))
     try:
         from app.extensions import ensure_account_badge_extension
@@ -338,24 +337,13 @@ def get_chromium_runner_simple(profile_id, profile_name, user_data_dir, proxy_di
 
     if profile_proxy:
         launch_args["proxy"] = proxy
-    elif proxy:
-        # Chrome 138+ khong con chay extension MV2 -> dung proxy trung gian 127.0.0.1
-        # tu gan user/pass roi chuyen tiep len AlgoData.
-        shutil_old_ext = Path(user_data_dir) / "automation_extensions" / "proxy_auth"
-        if shutil_old_ext.exists():
-            import shutil
-            shutil.rmtree(shutil_old_ext, ignore_errors=True)
-        from app.proxy_forwarder import start_forwarder
-        local_server = start_forwarder(proxy)
-        launch_args["proxy"] = {"server": local_server}
-        log(f"Proxy forwarder {local_server} -> {proxy['server']} user={proxy['username']}")
 
     # Công cụ tìm kiếm cần được nạp cho cả Chrome và CloakBrowser,
     # kể cả khi người dùng tắt các extension tùy chọn.
     search_ext = google_search_extension(user_data_dir)
     if search_ext not in launch_args.get("extension_paths", []):
         launch_args.setdefault("extension_paths", []).append(search_ext)
-    if algodata_disabled() and not generate_ip and not profile_proxy:
+    if not generate_ip and not profile_proxy:
         from app.extensions import direct_connection_extension
         launch_args.setdefault("extension_paths", []).append(direct_connection_extension(user_data_dir))
 
