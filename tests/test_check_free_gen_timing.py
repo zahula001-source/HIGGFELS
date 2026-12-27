@@ -154,7 +154,7 @@ class SignupFreeGenConfirmationTests(unittest.TestCase):
             tag = profiles_api.check_free_gen_full_flow(page, "fixture")
         self.assertEqual(reads, [URL])
         self.assertEqual(tag, "free gen 1 480p")
-        self.assertGreaterEqual(page.wait_for_timeout.call_args_list[0].args[0], 10000)
+        self.assertEqual(page.wait_for_timeout.call_args_list[0].args[0], 5000)
         self.assertEqual(page.url, URL)
 
     def run_check(self, results, *, saved="ghi chú"):
@@ -180,10 +180,10 @@ class SignupFreeGenConfirmationTests(unittest.TestCase):
         tag, page, manager, read = self.run_check(results)
         self.assertEqual(tag, "free gen 1 720p")
         page.reload.assert_not_called()
-        self.assertEqual([c.kwargs["timeout_ms"] for c in read.call_args_list], [12000])
-        self.assertEqual(read.call_args.kwargs["negative_grace_ms"], 10000)
+        self.assertEqual([c.kwargs["timeout_ms"] for c in read.call_args_list], [6000])
+        self.assertEqual(read.call_args.kwargs["negative_grace_ms"], 5000)
         self.assertFalse(read.call_args.kwargs["enable"])
-        self.assertEqual(page.wait_for_timeout.call_args_list, [unittest.mock.call(10000)])
+        self.assertEqual(page.wait_for_timeout.call_args_list, [unittest.mock.call(5000)])
         manager.update_notes.assert_called_once_with("fixture", "free gen 1 720p")
 
     def test_checks_kling_after_genjutsu_and_happy_wan_without_lite(self):
@@ -275,8 +275,8 @@ class SignupFreeGenConfirmationTests(unittest.TestCase):
         for call in read.call_args_list[3:5]:
             self.assertEqual(call.kwargs["timeout_ms"], profiles_api.FREE_GEN_OTHER_READ_MS)
             self.assertEqual(call.kwargs["negative_grace_ms"], profiles_api.FREE_GEN_OTHER_GRACE_MS)
-        self.assertEqual(read.call_args.kwargs["timeout_ms"], 25000)
-        self.assertEqual(read.call_args.kwargs["negative_grace_ms"], 10000)
+        self.assertEqual(read.call_args.kwargs["timeout_ms"], 12500)
+        self.assertEqual(read.call_args.kwargs["negative_grace_ms"], 5000)
         manager.update_notes.assert_called_once_with("fixture", "không free")
 
     def test_persistent_negative_can_still_set_no_free(self):
@@ -287,8 +287,8 @@ class SignupFreeGenConfirmationTests(unittest.TestCase):
         for call in read.call_args_list[3:5]:
             self.assertEqual(call.kwargs["timeout_ms"], profiles_api.FREE_GEN_OTHER_READ_MS)
             self.assertEqual(call.kwargs["negative_grace_ms"], profiles_api.FREE_GEN_OTHER_GRACE_MS)
-        self.assertEqual(read.call_args.kwargs["timeout_ms"], 25000)
-        self.assertEqual(read.call_args.kwargs["negative_grace_ms"], 10000)
+        self.assertEqual(read.call_args.kwargs["timeout_ms"], 12500)
+        self.assertEqual(read.call_args.kwargs["negative_grace_ms"], 5000)
         manager.update_notes.assert_called_once_with("fixture", "không free")
 
     def test_final_genjutsu_recheck_can_find_free_gen(self):
@@ -315,7 +315,7 @@ class SignupFreeGenConfirmationTests(unittest.TestCase):
             URL,
         ])
         self.assertEqual(tag, "free gen 4 720p")
-        self.assertEqual(page.wait_for_timeout.call_args.args[0], 10000)
+        self.assertEqual(page.wait_for_timeout.call_args.args[0], 5000)
         manager.update_notes.assert_called_once_with("fixture", tag)
 
     def test_final_genjutsu_navigation_failure_keeps_old_tag(self):

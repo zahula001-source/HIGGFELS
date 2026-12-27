@@ -1688,6 +1688,11 @@ def check_free_gen_full_flow(
 ) -> Optional[str]:
     """Lưu Free Gen đầu tiên tìm thấy, ưu tiên Genjutsu, Happy Wan rồi Kling."""
     HIGGSFIELD_VIP_URL = "https://higgsfield.ai/ai/video?model=genjutsu"
+    # Shorten Genjutsu's settling and read budgets without changing the other models.
+    genjutsu_settle_ms = max(page_settle_ms, FREE_GEN_GENJUTSU_SETTLE_MS) // 2
+    genjutsu_grace_ms = max(negative_grace_ms, FREE_GEN_GENJUTSU_NEGATIVE_GRACE_MS) // 2
+    genjutsu_first_wait_ms = max(1, max(fast_first_step_ms, max(negative_grace_ms, FREE_GEN_GENJUTSU_NEGATIVE_GRACE_MS) + 1000) // 2)
+    genjutsu_retry_wait_ms = max(1, timeout_ms // 2)
     models = (
         (HIGGSFIELD_VIP_URL, ""),
         ("https://higgsfield.ai/ai/video?model=happy-wan", " happy-wan"),
@@ -1726,7 +1731,7 @@ def check_free_gen_full_flow(
         if not has_free:
             return None
         quality = info.get("quality") or read_quality(
-            page, timeout_ms=FREE_GEN_OTHER_READ_MS if suffix else timeout_ms,
+            page, timeout_ms=FREE_GEN_OTHER_READ_MS if suffix else genjutsu_retry_wait_ms,
         ) or ""
         if free_count is not None and quality:
             tag = f"free gen {free_count} {quality}{suffix}"
@@ -1747,8 +1752,8 @@ def check_free_gen_full_flow(
     incomplete = False
     for url, suffix in models:
         is_genjutsu = url == HIGGSFIELD_VIP_URL
-        settle_ms = max(page_settle_ms, FREE_GEN_GENJUTSU_SETTLE_MS) if is_genjutsu else FREE_GEN_OTHER_SETTLE_MS
-        grace_ms = max(negative_grace_ms, FREE_GEN_GENJUTSU_NEGATIVE_GRACE_MS) if is_genjutsu else FREE_GEN_OTHER_GRACE_MS
+        settle_ms = genjutsu_settle_ms if is_genjutsu else FREE_GEN_OTHER_SETTLE_MS
+        grace_ms = genjutsu_grace_ms if is_genjutsu else FREE_GEN_OTHER_GRACE_MS
         try:
             if page.url != url:
                 if is_genjutsu:
@@ -1758,7 +1763,7 @@ def check_free_gen_full_flow(
             page.wait_for_timeout(settle_ms)
             _require_requested_model(url)
             info = read_free_gens(
-                page, timeout_ms=max(fast_first_step_ms, grace_ms + 1000) if is_genjutsu else FREE_GEN_OTHER_READ_MS, enable=False,
+                page, timeout_ms=genjutsu_first_wait_ms if is_genjutsu else FREE_GEN_OTHER_READ_MS, enable=False,
                 negative_grace_ms=grace_ms,
             )
             _require_requested_model(url)
@@ -1768,7 +1773,7 @@ def check_free_gen_full_flow(
                 page.wait_for_timeout(settle_ms)
                 _require_requested_model(url)
                 info = read_free_gens(
-                    page, timeout_ms=timeout_ms, enable=False,
+                    page, timeout_ms=genjutsu_retry_wait_ms, enable=False,
                     negative_grace_ms=grace_ms,
                 )
                 _require_requested_model(url)
@@ -1778,7 +1783,7 @@ def check_free_gen_full_flow(
                     page.wait_for_timeout(settle_ms)
                     _require_requested_model(url)
                     info = read_free_gens(
-                        page, timeout_ms=timeout_ms, enable=False,
+                        page, timeout_ms=genjutsu_retry_wait_ms, enable=False,
                         negative_grace_ms=grace_ms,
                     )
                     _require_requested_model(url)
@@ -1825,11 +1830,11 @@ def check_free_gen_full_flow(
     try:
         if page.url != HIGGSFIELD_VIP_URL:
             navigate_higgsfield(page, HIGGSFIELD_VIP_URL)
-        page.wait_for_timeout(max(page_settle_ms, FREE_GEN_GENJUTSU_SETTLE_MS))
+        page.wait_for_timeout(genjutsu_settle_ms)
         _require_requested_model(HIGGSFIELD_VIP_URL)
         info = read_free_gens(
-            page, timeout_ms=timeout_ms, enable=False,
-            negative_grace_ms=max(negative_grace_ms, FREE_GEN_GENJUTSU_NEGATIVE_GRACE_MS),
+            page, timeout_ms=genjutsu_retry_wait_ms, enable=False,
+            negative_grace_ms=genjutsu_grace_ms,
         )
         _require_requested_model(HIGGSFIELD_VIP_URL)
         tag = _eval_free_info(info)

@@ -162,16 +162,15 @@ class FreeGenTagPersistenceTests(unittest.TestCase):
                     ])
                     
                     # Kiểm tra các lần gọi read_free_gens:
-                    # Lần 1 genjutsu: 4000ms
-                    # Lần 2 genjutsu: 15000ms
+                    # Genjutsu uses half of the previous first/retry budgets.
                     # happy-wan: đọc nhanh một lần
                     calls = mock_read.call_args_list
                     self.assertEqual(len(calls), 3)
-                    self.assertEqual(calls[0].kwargs["timeout_ms"], 11000)
-                    self.assertEqual(calls[1].kwargs["timeout_ms"], 15000)
+                    self.assertEqual(calls[0].kwargs["timeout_ms"], 5500)
+                    self.assertEqual(calls[1].kwargs["timeout_ms"], 7500)
                     self.assertEqual(calls[2].kwargs["timeout_ms"], profiles_api.FREE_GEN_OTHER_READ_MS)
                     self.assertTrue(all(call.kwargs["enable"] is False for call in calls))
-                    self.assertEqual(calls[0].kwargs["negative_grace_ms"], profiles_api.FREE_GEN_GENJUTSU_NEGATIVE_GRACE_MS)
+                    self.assertEqual(calls[0].kwargs["negative_grace_ms"], profiles_api.FREE_GEN_GENJUTSU_NEGATIVE_GRACE_MS // 2)
                     self.assertEqual(calls[2].kwargs["negative_grace_ms"], profiles_api.FREE_GEN_OTHER_GRACE_MS)
                     
                     p = pm.get_profile("test-p1")
