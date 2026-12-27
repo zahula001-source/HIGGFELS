@@ -25,6 +25,38 @@ _latest_runners = {}
 _runner_exit_callbacks = set()
 _runner_exit_lock = threading.Lock()
 _suppressed_runner_exit_callbacks = set()
+_window_layout_lock = threading.Lock()
+_window_layout_timer = None
+_window_layout_timer_lock = threading.Lock()
+
+
+def _schedule_window_layout():
+    """Debounce concurrent launches and resize only visible tool browsers."""
+    if os.name != 'nt':
+        return
+    global _window_layout_timer
+
+    def arrange():
+        with _window_layout_lock:
+            with running_lock:
+                visible = [(profile_id, runner) for profile_id, runner in running_browsers.items()
+                           if runner.poll() is None
+                           and not getattr(getattr(runner, 'launch_request', None), 'headless', False)]
+            def still_current(profile_id, runner):
+                with running_lock:
+                    return running_browsers.get(profile_id) is runner and runner.poll() is None
+            try:
+                from app.services.window_layout import arrange_visible_browsers
+                arrange_visible_browsers(visible, still_current)
+            except Exception as error:
+                print(f'Không thể sắp xếp cửa sổ Chrome: {type(error).__name__}', flush=True)
+
+    with _window_layout_timer_lock:
+        if _window_layout_timer is not None:
+            _window_layout_timer.cancel()
+        _window_layout_timer = threading.Timer(1.0, arrange)
+        _window_layout_timer.daemon = True
+        _window_layout_timer.start()
 
 
 def register_runner_exit_callback(callback):
@@ -47,6 +79,8 @@ def _watch_runner_exit(profile_id, proc):
             if running_browsers.get(profile_id) is proc:
                 running_browsers.pop(profile_id, None)
             _latest_runners.pop(profile_id, None)
+
+        _schedule_window_layout()
 
         with _runner_exit_lock:
             suppressed = proc in _suppressed_runner_exit_callbacks
@@ -950,6 +984,7 @@ def _start_runner(profile, req, engine, user_data_dir, cmd, desired_network_mode
             name=f"profile-runner-watch-{profile.id}",
             daemon=True,
         ).start()
+        _schedule_window_layout()
         return {
             "status": "launched",
             "pid": proc.pid,

@@ -1222,6 +1222,7 @@ _signup_options = {}
 _signup_runner_owners = {}
 _signup_last_results = {}
 _manual_open_sessions = {}
+_signup_restarting = set()
 _signup_lock = threading.Lock()
 
 
@@ -1242,6 +1243,8 @@ def _clear_signup_state_for_closed_runner(profile_id, runner):
 
 def _clear_stale_signup_state(profile_id):
     with _signup_lock:
+        if profile_id in _signup_restarting:
+            return
         runner = _signup_runner_owners.get(profile_id)
         if runner is None or runner.poll() is None:
             return
@@ -1261,6 +1264,48 @@ def _on_profile_runner_exit(profile_id, runner):
 
 
 register_runner_exit_callback(_on_profile_runner_exit)
+
+
+def _restart_signup_browser(profile, runner, signup_options, engine, pool_key_id):
+    """Restart only this worker's browser, keeping signup and proxy ownership."""
+    from app.browser import profile_lock
+    from app.services import j2proxy
+
+    reservation = j2proxy.reserve_pool_launch(profile.id, pool_key_id)
+    try:
+        with profile_lock(profile.id):
+            with _signup_lock:
+                with running_lock:
+                    if (_signup_runner_owners.get(profile.id) is not runner
+                            or _signup_options.get(profile.id) is not signup_options
+                            or running_browsers.get(profile.id) is not runner
+                            or runner.poll() is not None):
+                        raise RuntimeError("Chrome đã đóng hoặc phiên đăng nhập đã thay đổi.")
+                    _signup_restarting.add(profile.id)
+            try:
+                request = getattr(runner, "launch_request", None)
+                if request is None:
+                    request = LaunchRequest(engine=engine, auto_login=True, enable_ext=True)
+                result = close_profile(profile.id, stop_video_tasks=False)
+                if result.get("status") != "closed":
+                    raise RuntimeError(result.get("message", "Không đóng được Chrome để mở lại."))
+                result = launch_profile_with_fallback(profile, request)
+                if result.get("status") != "launched":
+                    raise RuntimeError(result.get("message", "Không mở lại được Chrome."))
+                with _signup_lock:
+                    with running_lock:
+                        new_runner = running_browsers.get(profile.id)
+                        if new_runner is None or new_runner.poll() is not None:
+                            raise RuntimeError("Chrome vừa mở lại đã đóng.")
+                        _signup_runner_owners[profile.id] = new_runner
+                        if signup_options.get("manual_open"):
+                            _manual_open_sessions[profile.id] = new_runner.pid
+                return new_runner
+            finally:
+                with _signup_lock:
+                    _signup_restarting.discard(profile.id)
+    finally:
+        j2proxy.release_pool_launch(reservation)
 
 
 @router.get("/api/profiles/{profile_id}/signup-status")
@@ -1886,7 +1931,7 @@ def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip:
         raise
 
     def run_auto_signup():
-        nonlocal keep_open
+        nonlocal keep_open, signup_runner
         free_gen_tag = None
         login_state = None
         close_after_recovery_retries = False
@@ -3417,6 +3462,49 @@ def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip:
                 login_restarts = 0
                 video_login_reloaded = False
                 known_login_pages = list(context.pages)
+
+                def prepare_login_retry():
+                    nonlocal login_restarts, signup_runner, browser, context, page
+                    nonlocal known_login_pages, video_login_reloaded
+                    nonlocal watchdog_state, watchdog_state_since
+                    nonlocal recovery_code_requested, recovery_baseline_ready
+                    nonlocal recovery_last_web_code, recovery_back_attempts
+                    if login_restarts >= 4:
+                        leave_chrome_for_manual_login("Không mở được đăng nhập sau 4 lần thử")
+                        return False
+                    if login_restarts == 2:
+                        print("Đăng nhập chưa thành công sau 2 lần; đóng và mở lại Chrome để thử thêm 2 lần.")
+                        signup_runner = _restart_signup_browser(profile, signup_runner, signup_options, engine, j2_pool_key_id)
+                        browser = None
+                        context = None
+                        for attempt in range(10):
+                            for port in profile_debug_ports(runtime_dir):
+                                try:
+                                    browser = connect_profile_browser(p.chromium, f"http://127.0.0.1:{port}")
+                                    context = browser.contexts[0]
+                                    break
+                                except Exception:
+                                    continue
+                            if context:
+                                break
+                            time.sleep(2)
+                        if context is None:
+                            raise RuntimeError("Không kết nối được Chrome sau khi mở lại.")
+                        install_upgrade_plan_guard(context)
+                        page = next((pg for pg in context.pages if not pg.is_closed()), None) or context.new_page()
+                        navigate_higgsfield(page, HIGGSFIELD_URL)
+                        known_login_pages = list(context.pages)
+                        watchdog_state = ""
+                        watchdog_state_since = time.monotonic()
+                        video_login_reloaded = False
+                        recovery_code_requested = False
+                        recovery_baseline_ready = False
+                        recovery_last_web_code = ""
+                        recovery_back_attempts = None
+                    login_restarts += 1
+                    print(f"Tự đăng nhập lại lần {login_restarts}/4")
+                    return True
+
                 for watchdog_iteration in range(1440):
                     if watchdog_iteration == 720 and not signup_options.get("manual_open"):
                         print("Watchdog: hết lượt chờ, tải lại trang và kiểm tra lại trước khi dừng.")
@@ -3766,17 +3854,7 @@ def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip:
                     signin_url = urlsplit(cur_url)
                     if (signin_url.scheme == 'https' and signin_url.hostname == 'higgsfield.ai'
                             and signin_url.path.rstrip('/') == '/auth/sign-in'):
-                        login_restarts += 1
-                        if login_restarts > 5:
-                            if stall_tracker.retry("login-restarts"):
-                                print("Watchdog: đăng nhập chưa mở được, tải lại và thử lại.")
-                                try:
-                                    page.reload(wait_until="domcontentloaded", timeout=30000)
-                                except Exception as reload_error:
-                                    print(f"Watchdog: tải lại chưa hoàn tất: {reload_error}")
-                                login_restarts = 0
-                                continue
-                            leave_chrome_for_manual_login("Không mở được đăng nhập sau 5 lần thử")
+                        if not prepare_login_retry():
                             return
                         page, restart_status = restart_higgsfield_login(page, context)
                         if restart_status == 'navigated':
@@ -3833,20 +3911,8 @@ def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip:
                             page.reload(wait_until="domcontentloaded", timeout=30000)
                             continue
                         video_login_reloaded = False
-                        login_restarts += 1
-                        if login_restarts > 5:
-                            if stall_tracker.retry("login-restarts"):
-                                print("Watchdog: đăng nhập chưa thành công, tải lại và thử lại.")
-                                try:
-                                    page.reload(wait_until="domcontentloaded", timeout=30000)
-                                except Exception as reload_error:
-                                    print(f"Watchdog: tải lại chưa hoàn tất: {reload_error}")
-                                login_restarts = 0
-                                continue
-                            print("Login chưa thành công sau 5 lần khởi động lại luồng.")
-                            leave_chrome_for_manual_login("Không mở được đăng nhập sau 5 lần thử")
+                        if not prepare_login_retry():
                             return
-                        print(f"Còn nút Login/Sign up; tự đăng nhập lại lần {login_restarts}/5")
                         accept_cookie_notice()
                         page, restart_status = restart_higgsfield_login(page, context)
                         if restart_status == 'navigated':

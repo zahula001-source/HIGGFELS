@@ -165,6 +165,10 @@ class SignupBrowserCloseTests(unittest.TestCase):
         j2_proxy = patch("app.services.j2proxy.profile_for_launch", side_effect=lambda profile: (profile, False))
         j2_proxy.start()
         self.addCleanup(j2_proxy.stop)
+        for target in ("app.services.j2proxy.reserve_pool_launch", "app.services.j2proxy.release_pool_launch"):
+            mocked = patch(target)
+            mocked.start()
+            self.addCleanup(mocked.stop)
 
         self.page = RecoveryPage()
         self.context = SimpleNamespace(pages=[self.page])
@@ -1148,19 +1152,56 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.assertEqual(self.profile.notes, 'free gen 1 480p')
         self.assertNotIn('tải lại trang video', self.output.getvalue())
 
-    def test_logged_out_video_closes_after_five_login_restarts(self):
+    def test_logged_out_video_reopens_after_two_and_stops_after_four_attempts(self):
         self.page.recover_otp = False
         self.api.wait_video_login_state.side_effect = [True] + [False] * 20
         self.api.video_login_state = Mock(return_value=False)
-        self.api.restart_higgsfield_login = Mock(return_value=(self.page, 'waiting'))
+        events = []
+        def attempt(page, context):
+            events.append('attempt')
+            return page, 'waiting'
+        self.api.restart_higgsfield_login = Mock(side_effect=attempt)
+        self.api._restart_signup_browser = Mock(side_effect=lambda *args: (events.append('reopen'), self.runner)[1])
         self.start_signup(keep_open=False)
-        with patch('app.services.signup_stall.SignupStallTracker.retry', return_value=False):
-            self.run_worker()
+        self.run_worker()
 
-        self.assertIn('Login chưa thành công sau 5 lần', self.output.getvalue())
+        self.assertEqual(events, ['attempt', 'attempt', 'reopen', 'attempt', 'attempt'])
+        self.assertIn('sau 4 lần thử', self.output.getvalue())
         self.assertEqual(self.profile.notes, '⚠️ Cần đăng nhập thủ công')
         self.close_profile.assert_called_once_with(self.profile.id)
         self.playwright.stop.assert_called_once()
+
+    def test_restart_signup_browser_keeps_worker_and_original_launch_settings(self):
+        browser_module = sys.modules['app.browser']
+        self.runner.launch_request = self.api.LaunchRequest(engine='cloakbrowser', headless=True)
+        options = {'keep_open': False}
+        self.api._signup_options[self.profile.id] = options
+        self.api._signup_runner_owners[self.profile.id] = self.runner
+        self.api._running_signups.add(self.profile.id)
+        new_runner = Mock(pid=456)
+        new_runner.poll.return_value = None
+
+        def close_during_restart(profile_id, stop_video_tasks):
+            self.assertFalse(stop_video_tasks)
+            self.runner.poll.return_value = 0
+            self.api._clear_stale_signup_state(profile_id)
+            self.assertIn(profile_id, self.api._running_signups)
+            browser_module.running_browsers.pop(profile_id)
+            return {'status': 'closed'}
+
+        def launch_again(profile, request):
+            self.assertIs(profile, self.profile)
+            self.assertIs(request, self.runner.launch_request)
+            browser_module.running_browsers[profile.id] = new_runner
+            return {'status': 'launched'}
+
+        self.close_profile.side_effect = close_during_restart
+        self.api.launch_profile_with_fallback.side_effect = launch_again
+        result = self.api._restart_signup_browser(self.profile, self.runner, options, 'cloakbrowser', None)
+        self.assertIs(result, new_runner)
+        self.assertIs(self.api._signup_runner_owners[self.profile.id], new_runner)
+        self.assertIn(self.profile.id, self.api._running_signups)
+        self.assertNotIn(self.profile.id, self.api._signup_restarting)
 
     def test_relogin_continues_when_higgsfield_signin_tab_loads_slowly(self):
         self.page.recover_otp = False
