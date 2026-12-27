@@ -68,3 +68,87 @@ def test_toolbar_groups_preserve_controls_and_tab_actions():
             expect(page.get_by_text('Xóa Hàng Loạt', exact=False)).to_be_visible()
         finally:
             browser.close()
+
+
+def test_free_gen_steps_menu_persists_and_sends_selected_steps():
+    profiles = [{'id': 'p1', 'name': 'Fixture', 'os': 'windows', 'created_at': '2026-01-01'}]
+    launches = []
+    def route_request(route):
+        req = route.request
+        path = urlsplit(req.url).path
+        if path == '/':
+            route.fulfill(path=ROOT / 'static/index.html', content_type='text/html; charset=utf-8')
+        elif path == '/api/profiles':
+            route.fulfill(json=profiles)
+        elif path == '/openapi.json':
+            route.fulfill(json={'components': {'schemas': {'LaunchRequest': {'properties': {'check_free_gen_steps': {}}}}}})
+        elif path.endswith('/launch') and req.method == 'POST':
+            launches.append(req.post_data_json)
+            route.fulfill(json={'ok': True})
+        else:
+            route.fulfill(json={})
+    binary = ROOT / 'data/browser_bins/chrome-136/chrome-win64/chrome.exe'
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=binary, headless=True)
+        try:
+            page = browser.new_page()
+            page.route('**/*', route_request)
+            page.goto('http://fixture.test/')
+            expect(page.locator('#profilesGrid .card')).to_have_count(1)
+            page.get_by_text('Thao tác khác', exact=False).first.click()
+            page.locator('#batchCheckFreeGenButton').click(button='right')
+            happy = page.locator('[data-free-gen-step="happywan"]')
+            expect(happy).to_have_attribute('aria-pressed', 'true')
+            happy.click()
+            expect(happy).to_have_attribute('aria-pressed', 'false')
+            page.reload()
+            page.get_by_text('Thao tác khác', exact=False).first.click()
+            page.locator('#batchCheckFreeGenButton').click(button='right')
+            expect(page.locator('[data-free-gen-step="happywan"]')).to_have_attribute('aria-pressed', 'false')
+            page.keyboard.press('Escape')
+            page.locator('#batchCheckFreeGenButton').click()
+            page.locator('.batch-chk').check()
+            page.locator('#batchCheckStartBtn').click()
+            page.wait_for_function("!document.querySelector('#batchCheckModal').classList.contains('active')")
+            page.wait_for_timeout(300)
+            assert launches and launches[0]['check_free_gen_steps'] == ['genjutsu', 'kling', 'genjutsu_final']
+        finally:
+            browser.close()
+
+
+def test_outdated_backend_blocks_check_when_steps_disabled():
+    profiles = [{'id': 'p1', 'name': 'Fixture', 'os': 'windows'}]
+    launches, alerts = [], []
+    def route_request(route):
+        req = route.request
+        path = urlsplit(req.url).path
+        if path == '/':
+            route.fulfill(path=ROOT / 'static/index.html', content_type='text/html; charset=utf-8')
+        elif path == '/api/profiles':
+            route.fulfill(json=profiles)
+        elif path == '/openapi.json':
+            route.fulfill(json={'components': {'schemas': {'LaunchRequest': {'properties': {}}}}})
+        elif path.endswith('/launch'):
+            launches.append(path)
+            route.fulfill(json={'ok': True})
+        else:
+            route.fulfill(json={})
+    binary = ROOT / 'data/browser_bins/chrome-136/chrome-win64/chrome.exe'
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=binary, headless=True)
+        try:
+            page = browser.new_page()
+            page.route('**/*', route_request)
+            page.on('dialog', lambda dialog: (alerts.append(dialog.message), dialog.accept()))
+            page.goto('http://fixture.test/')
+            expect(page.locator('#profilesGrid .card')).to_have_count(1)
+            page.evaluate("localStorage.setItem('checkFreeGenSteps', JSON.stringify(['genjutsu']))")
+            page.evaluate('openBatchCheckFreeGenModal()')
+            page.locator('.batch-chk').check()
+            page.locator('#batchCheckStartBtn').click()
+            page.wait_for_timeout(500)
+            assert alerts and 'phiên bản cũ' in alerts[-1]
+            assert launches == []
+            expect(page.locator('#batchCheckModal')).to_have_class(__import__('re').compile('active'))
+        finally:
+            browser.close()

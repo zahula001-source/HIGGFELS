@@ -90,3 +90,42 @@ def test_signup_concurrency_queue_and_controls():
             expect(page.locator('#globalSequentialSignup')).to_be_checked()
         finally:
             browser.close()
+
+
+def test_custom_signup_concurrency_and_persistence():
+    def route_request(route):
+        path = urlsplit(route.request.url).path
+        if path == '/':
+            route.fulfill(path=ROOT / 'static/index.html', content_type='text/html; charset=utf-8')
+        elif path == '/api/profiles':
+            route.fulfill(json=[])
+        else:
+            route.fulfill(json={})
+
+    binary = ROOT / 'data/browser_bins/chrome-136/chrome-win64/chrome.exe'
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=binary, headless=True)
+        try:
+            page = browser.new_page()
+            page.route('**/*', route_request)
+            page.goto('http://fixture.test/')
+            page.locator('#signupConcurrencyMenuButton').click()
+            page.locator('#signupConcurrencyCustom').fill('10')
+            page.locator('#signupConcurrencyCustom').press('Enter')
+            expect(page.locator('#signupConcurrencyLabel')).to_contain_text('10:10')
+            expect(page.locator('#globalSequentialSignup')).to_be_checked()
+            page.reload()
+            expect(page.locator('#signupConcurrencyLabel')).to_contain_text('10:10')
+            page.evaluate('''() => {
+                startSignup1v1ForProfile = id => window._signup1v1Active.set(id, {});
+                window._signup1v1Queue = Array.from({length: 11}, (_, i) => String(i));
+                drainSignup1v1Queue();
+            }''')
+            assert page.evaluate('window._signup1v1Active.size') == 10
+            assert page.evaluate('window._signup1v1Queue.length') == 1
+            page.locator('#signupConcurrencyMenuButton').click()
+            page.locator('#signupConcurrencyCustom').fill('0')
+            page.get_by_role('button', name='Áp dụng').click()
+            expect(page.locator('#signupConcurrencyLabel')).to_contain_text('10:10')
+        finally:
+            browser.close()

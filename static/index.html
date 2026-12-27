@@ -1058,7 +1058,7 @@
             style="background:#450a0a; border:1px solid #dc2626; color:#fca5a5;">🗑️ Xóa Hàng Loạt</button>
           <button class="btn btn-ghost" onclick="manageExtensions(null)"
             style="background:#0f172a; border: 1px solid #475569;">🧩 Tiện Ích</button>
-          <button class="btn btn-ghost legacy-browser-only" onclick="openBatchCheckFreeGenModal()"
+          <button id="batchCheckFreeGenButton" class="btn btn-ghost legacy-browser-only" onclick="openBatchCheckFreeGenModal()" oncontextmenu="openFreeGenStepsMenu(event)" title="Chuột phải để chọn các bước kiểm tra"
             style="border:1px solid #10b981; color:#10b981; font-weight: bold; background: rgba(16,185,129,0.1);">🔍
             Check Free Gen</button>
 
@@ -1136,6 +1136,11 @@
               <button type="button" role="menuitemradio" data-signup-limit="2" onclick="setSignupConcurrency(2)" class="btn btn-ghost" style="width:100%;padding:7px;text-align:left;">Tạo 2:2 — 2 tài khoản</button>
               <button type="button" role="menuitemradio" data-signup-limit="3" onclick="setSignupConcurrency(3)" class="btn btn-ghost" style="width:100%;padding:7px;text-align:left;">Tạo 3:3 — 3 tài khoản</button>
               <button type="button" role="menuitemradio" data-signup-limit="4" onclick="setSignupConcurrency(4)" class="btn btn-ghost" style="width:100%;padding:7px;text-align:left;">Tạo 4:4 — 4 tài khoản</button>
+              <div style="display:flex;gap:6px;align-items:center;padding:6px;">
+                <label for="signupConcurrencyCustom" style="font-size:11px;color:#cbd5e1;white-space:nowrap;">Số tùy chọn</label>
+                <input id="signupConcurrencyCustom" type="number" min="1" step="1" aria-label="Số tài khoản chạy cùng lúc" style="min-width:0;width:65px;padding:5px;background:#0f172a;border:1px solid #475569;border-radius:5px;color:#fff;" onkeydown="if(event.key==='Enter'){event.preventDefault();applyCustomSignupConcurrency();}">
+                <button type="button" class="btn btn-ghost" style="padding:5px 8px;" onclick="applyCustomSignupConcurrency()">Áp dụng</button>
+              </div>
               <div style="padding:6px;color:#cbd5e1;font-size:10px;line-height:1.4;">HMA đổi IP toàn máy, các cửa sổ có thể bị ảnh hưởng cùng lúc.</div>
             </div>
           </div>
@@ -3230,6 +3235,9 @@
       }
 
       try {
+        const checkSteps = selectedFreeGenSteps();
+        if (!checkSteps.length) { alert('Hãy bật ít nhất một bước Check Free Gen trước khi bắt đầu.'); return; }
+        if (!await ensureFreeGenStepsSupported(checkSteps)) return;
         const engine = profileEngine(id);
         const keepChrome = document.getElementById("globalKeepChrome")?.checked || false;
         const isHeadless = document.getElementById("globalHeadless")?.checked || false;
@@ -3244,6 +3252,7 @@
             enable_ext: true,
             keep_open_after_check: keepChrome,
             manual_open: false,
+            check_free_gen_steps: checkSteps,
             engine,
             generate_ip: false,
             generate_hma: false
@@ -4401,11 +4410,12 @@
     window._signup1v1Queue = [];
     window._signupWave = null;
     window._signupPool = null;
+    window._signupPendingLimit = null;
     window._signupPoolPrevious = new Map();
     window._signupClickPending = new Set();
     let signupJ2ConfigPromise = null;
     const storedSignupLimit = Number(localStorage.getItem('signupConcurrency'));
-    window._signup1v1Limit = [1, 2, 3, 4].includes(storedSignupLimit) ? storedSignupLimit : 1;
+    window._signup1v1Limit = Number.isSafeInteger(storedSignupLimit) && storedSignupLimit > 0 ? storedSignupLimit : 1;
 
     function isSignup1v1Enabled() {
       return !!document.getElementById('globalSequentialSignup')?.checked;
@@ -4422,14 +4432,38 @@
       const menu = document.getElementById('signupConcurrencyMenu');
       menu.hidden = !menu.hidden;
       document.getElementById('signupConcurrencyMenuButton').setAttribute('aria-expanded', String(!menu.hidden));
-      if (!menu.hidden) menu.querySelector(`[data-signup-limit="${window._signup1v1Limit}"]`)?.focus();
+      if (!menu.hidden) {
+        const input = document.getElementById('signupConcurrencyCustom');
+        input.value = window._signup1v1Limit;
+        (menu.querySelector(`[data-signup-limit="${window._signup1v1Limit}"]`) || input).focus();
+      }
+    }
+
+    function applyCustomSignupConcurrency() {
+      const input = document.getElementById('signupConcurrencyCustom');
+      const value = Number(input.value);
+      if (!input.value.trim() || !Number.isSafeInteger(value) || value < 1) {
+        input.setCustomValidity('Nhập số nguyên lớn hơn hoặc bằng 1.');
+        input.reportValidity();
+        input.setCustomValidity('');
+        return;
+      }
+      setSignupConcurrency(value);
     }
 
     function setSignupConcurrency(limit) {
-      if (![1, 2, 3, 4].includes(limit)) return;
+      if (!Number.isSafeInteger(limit) || limit < 1) return;
       if (window._signupPool && (window._signup1v1Active.size || window._signup1v1Queue.length ||
-          window._signupPool.lanes.some(lane => lane.preparing))) {
-        showToast('⏳ Hãy đợi các lượt nhiều key kết thúc trước khi đổi chế độ.');
+          window._signupPool.lanes.some(lane => lane.preparing || lane.timer))) {
+        window._signupPendingLimit = limit === window._signupPool.limit ? null : limit;
+        closeSignupConcurrencyMenu();
+        updateSignup1v1UI();
+        if (window._signupPendingLimit !== null) {
+          showToast(`⏳ Sẽ chuyển sang ${limit}:${limit} khi lượt đang chạy hoàn tất.`);
+        } else {
+          showToast('Đã giữ chế độ hiện tại.');
+        }
+        drainSignupPoolQueue();
         return;
       }
       if (limit !== window._signup1v1Limit) {
@@ -4592,7 +4626,34 @@
     }
 
     function drainSignupPoolQueue() {
-      const pool = window._signupPool;
+      let pool = window._signupPool;
+      if (pool && window._signupPendingLimit !== null) {
+        if (window._signup1v1Active.size || pool.lanes.some(lane => lane.preparing || lane.timer)) {
+          updateSignup1v1UI();
+          return;
+        }
+        const limit = window._signupPendingLimit;
+        const oldLanes = pool.lanes;
+        rememberSignupPoolResults();
+        const keys = (j2Config?.pool_key_ids || oldLanes.map(lane => lane.keyId)).slice(0, limit);
+        if (!keys.length) { showToast('⚠️ Không có key J2Proxy để chuyển chế độ.'); return; }
+        pool = window._signupPool = {
+          limit, nextLane: 0, nextAssignment: 0, pending: new Map(),
+          lanes: keys.map((keyId, index) => {
+            const old = oldLanes.find(lane => lane.keyId === keyId);
+            const entries = window._signupPoolPrevious.get(keyId) || [];
+            return {keyId, index, batchSize: Math.floor(limit / keys.length) + (index < limit % keys.length ? 1 : 0),
+              entries, forceDecision: entries.length > 0, preparing: false, timer: null,
+              error: old?.error || '', message: old?.error ? old.message : ''};
+          })
+        };
+        window._signup1v1Queue.forEach((id, index) => pool.pending.set(id, keys[index % keys.length]));
+        pool.nextAssignment = window._signup1v1Queue.length % keys.length;
+        window._signup1v1Limit = limit;
+        window._signupPendingLimit = null;
+        localStorage.setItem('signupConcurrency', String(limit));
+        showToast(`✅ Đã chuyển sang ${limit}:${limit} cho lượt tiếp theo.`);
+      }
       if (!pool || !window._signup1v1Queue.length) { updateSignup1v1UI(); return; }
       let skipped = 0;
       while (window._signup1v1Queue.length && window._signup1v1Active.size < pool.limit && skipped < pool.lanes.length) {
@@ -4840,7 +4901,8 @@
 
     function updateSignup1v1UI() {
       const limit = window._signup1v1Limit;
-      document.getElementById('signupConcurrencyLabel').textContent = `⚡ Tạo ${limit}:${limit}`;
+      const pendingLimit = window._signupPendingLimit;
+      document.getElementById('signupConcurrencyLabel').textContent = `⚡ Tạo ${limit}:${limit}` + (pendingLimit !== null ? ` → ${pendingLimit}:${pendingLimit}` : '');
       document.querySelectorAll('#signupConcurrencyMenu [data-signup-limit]').forEach(option => {
         option.setAttribute('aria-checked', String(Number(option.dataset.signupLimit) === limit));
       });
@@ -4899,7 +4961,7 @@
           const retry = pool?.lanes.some(lane => lane.error)
             ? '<button class="btn btn-sm btn-warning" onclick="retrySignupPool()">Thử lại key lỗi</button>'
             : wave?.error ? '<button class="btn btn-sm btn-warning" onclick="retrySignupWave()">Thử lại</button>' : '';
-          const queueMode = pool ? `Tạo ${limit}:${limit} · ${pool.lanes.length} key` : `Tạo ${limit}:${limit}`;
+          const queueMode = (pool ? `Tạo ${limit}:${limit} · ${pool.lanes.length} key` : `Tạo ${limit}:${limit}`) + (pendingLimit !== null ? ` · Lượt tới ${pendingLimit}:${pendingLimit}` : '');
           queueBar.innerHTML = `
         <div style="display:flex;align-items:center;gap:8px;">
           <span style="font-size:16px;">⚡</span>
@@ -4933,6 +4995,78 @@
     }
 
     // ================= BATCH CHECK FREE GEN =================
+    const freeGenSteps = [
+      ['genjutsu', '1. Genjutsu'], ['happywan', '2. Happy Wan'],
+      ['kling', '3. Kling'], ['genjutsu_final', '4. Genjutsu kiểm tra lại']
+    ];
+    function selectedFreeGenSteps() {
+      try {
+        const saved = JSON.parse(localStorage.getItem('checkFreeGenSteps'));
+        if (Array.isArray(saved)) return freeGenSteps.map(([id]) => id).filter(id => saved.includes(id));
+      } catch (_) {}
+      return freeGenSteps.map(([id]) => id);
+    }
+    async function ensureFreeGenStepsSupported(steps) {
+      if (steps.length === freeGenSteps.length) return true;
+      try {
+        const response = await fetch('/openapi.json', {cache: 'no-store'});
+        if (!response.ok) throw new Error('Không đọc được phiên bản tool');
+        const spec = await response.json();
+        if (spec.components?.schemas?.LaunchRequest?.properties?.check_free_gen_steps) return true;
+      } catch (error) {
+        console.warn('Không xác nhận được phiên bản Check Free Gen:', error);
+      }
+      alert('Tool đang chạy phiên bản cũ hoặc chưa xác nhận được phiên bản. Hãy đợi các tác vụ đang chạy kết thúc, đóng và mở lại tool, rồi tải lại trang trước khi check với các bước đã tắt.');
+      return false;
+    }
+    function openFreeGenStepsMenu(event) {
+      event.preventDefault();
+      event.stopPropagation();
+      document.getElementById('freeGenStepsMenu')?.remove();
+      const menu = document.createElement('div');
+      menu.id = 'freeGenStepsMenu';
+      menu.style.cssText = 'position:fixed;z-index:10000;width:245px;padding:10px;background:#111b2c;border:1px solid #475569;border-radius:10px;box-shadow:0 12px 30px #000a;';
+      menu.style.left = Math.max(8, Math.min(event.clientX, window.innerWidth - 255)) + 'px';
+      menu.style.top = Math.max(8, Math.min(event.clientY, window.innerHeight - 260)) + 'px';
+      const heading = document.createElement('div');
+      heading.textContent = 'Các bước Check Free Gen';
+      heading.style.cssText = 'color:#e2e8f0;font-weight:700;font-size:12px;margin:2px 0 8px;';
+      menu.appendChild(heading);
+      for (const [id, label] of freeGenSteps) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-sm btn-ghost';
+        btn.dataset.freeGenStep = id;
+        btn.style.cssText = 'display:flex;width:100%;margin:4px 0;justify-content:space-between;';
+        const update = () => {
+          const enabled = selectedFreeGenSteps().includes(id);
+          btn.textContent = label + (enabled ? ' ✓' : ' · Bỏ qua');
+          btn.style.opacity = enabled ? '1' : '.4';
+          btn.setAttribute('aria-pressed', String(enabled));
+        };
+        btn.onclick = () => {
+          const selected = selectedFreeGenSteps();
+          const next = selected.includes(id) ? selected.filter(x => x !== id) : [...selected, id];
+          localStorage.setItem('checkFreeGenSteps', JSON.stringify(next));
+          update();
+        };
+        update();
+        menu.appendChild(btn);
+      }
+      const hint = document.createElement('div');
+      hint.textContent = 'Bấm để bật / bỏ qua bước. Áp dụng từ lượt check tiếp theo.';
+      hint.style.cssText = 'color:#94a3b8;font-size:10px;line-height:1.4;margin-top:8px;';
+      menu.appendChild(hint);
+      document.body.appendChild(menu);
+      menu.querySelector('button')?.focus();
+    }
+    document.addEventListener('click', event => {
+      const menu = document.getElementById('freeGenStepsMenu');
+      if (menu && !menu.contains(event.target)) menu.remove();
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape') document.getElementById('freeGenStepsMenu')?.remove();
+    });
     function openBatchCheckFreeGenModal() {
       document.getElementById("batchCheckAll").checked = false;
       document.getElementById("batchCheckHeadless").checked = false;
@@ -5032,6 +5166,18 @@
       const keepChrome = document.getElementById("globalKeepChrome")?.checked || false;
 
       const count = checkboxes.length;
+      const checkSteps = selectedFreeGenSteps();
+      if (!checkSteps.length) {
+        alert('Hãy bật ít nhất một bước Check Free Gen trước khi bắt đầu.');
+        btn.disabled = false;
+        btn.textContent = '▶️ Bắt đầu kiểm tra';
+        return;
+      }
+      if (!await ensureFreeGenStepsSupported(checkSteps)) {
+        btn.disabled = false;
+        btn.textContent = '▶️ Bắt đầu kiểm tra';
+        return;
+      }
       closeBatchCheckModal();
       showToast(`🚀 Bắt đầu Check Free Gen đồng loạt cho ${count} tài khoản!`);
       loadProfiles();
@@ -5056,6 +5202,8 @@
                 manual_open: false,
                 enable_ext: enableExt,
                 keep_open_after_check: keepChrome,
+                check_free_gen_compact: count >= 4,
+                check_free_gen_steps: checkSteps,
                 generate_ip: false,
                 generate_hma: false,
                 engine: profileEngine(id)

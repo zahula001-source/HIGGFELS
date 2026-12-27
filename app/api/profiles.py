@@ -969,6 +969,8 @@ def _launch_profile_request(profile_id: str, req: LaunchRequest = None):
                             hma_region=getattr(req, "hma_region", "europe"),
                             engine=getattr(req, "engine", "chrome"),
                             manual_open=manual_open,
+                            **({'check_free_gen_compact': True} if getattr(req, 'check_free_gen_compact', False) else {}),
+                            **({'check_free_gen_steps': req.check_free_gen_steps} if req and req.check_free_gen_steps is not None else {}),
                         )
                         break
                     except HTTPException as login_error:
@@ -1734,9 +1736,24 @@ def check_free_gen_full_flow(
     fast_first_step_ms: int = FREE_GEN_FIRST_WAIT_MS,
     *, confirm_reload: bool = False, page_settle_ms: int = FREE_GEN_PAGE_SETTLE_MS,
     negative_grace_ms: int = FREE_GEN_NEGATIVE_GRACE_MS,
+    compact_view: bool = False, steps: Optional[list[str]] = None,
 ) -> Optional[str]:
     """Lưu Free Gen đầu tiên tìm thấy, ưu tiên Genjutsu, Happy Wan rồi Kling."""
     HIGGSFIELD_VIP_URL = "https://higgsfield.ai/ai/video?model=genjutsu"
+    enabled_steps = set(steps) if steps is not None else {'genjutsu', 'happywan', 'kling', 'genjutsu_final'}
+    if not enabled_steps.intersection({'genjutsu', 'happywan', 'kling', 'genjutsu_final'}):
+        return None
+    if compact_view:
+        # Reapply after each navigation/reload; do not change Chrome's saved zoom.
+        script = """() => {
+            if (location.hostname === 'higgsfield.ai') {
+                const apply = () => { if (document.documentElement) document.documentElement.style.zoom = '67%'; };
+                if (document.documentElement) apply();
+                else document.addEventListener('DOMContentLoaded', apply, {once: true});
+            }
+        }"""
+        page.add_init_script(f"({script})()")
+        page.evaluate(script)
     # Shorten Genjutsu's settling and read budgets without changing the other models.
     genjutsu_settle_ms = max(page_settle_ms, FREE_GEN_GENJUTSU_SETTLE_MS) // 2
     genjutsu_grace_ms = max(negative_grace_ms, FREE_GEN_GENJUTSU_NEGATIVE_GRACE_MS) // 2
@@ -1800,6 +1817,9 @@ def check_free_gen_full_flow(
 
     incomplete = False
     for url, suffix in models:
+        step = {'': 'genjutsu', ' happy-wan': 'happywan', ' kling_4_5_preview': 'kling'}[suffix]
+        if step not in enabled_steps:
+            continue
         is_genjutsu = url == HIGGSFIELD_VIP_URL
         settle_ms = genjutsu_settle_ms if is_genjutsu else FREE_GEN_OTHER_SETTLE_MS
         grace_ms = genjutsu_grace_ms if is_genjutsu else FREE_GEN_OTHER_GRACE_MS
@@ -1876,6 +1896,8 @@ def check_free_gen_full_flow(
             return _save_tag(tag)
 
     # Check Genjutsu once more after the other models before saving a negative.
+    if 'genjutsu_final' not in enabled_steps:
+        return _save_tag("không free") if not incomplete else None
     try:
         if page.url != HIGGSFIELD_VIP_URL:
             navigate_higgsfield(page, HIGGSFIELD_VIP_URL)
@@ -1899,7 +1921,7 @@ def check_free_gen_full_flow(
 
 
 @router.post("/api/profiles/{profile_id}/auto-signup")
-def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: bool = False, generate_hma: bool = False, hma_region: str = "europe", engine: str = "chrome", manual_open: bool = False, j2_pool_key_id: Optional[str] = None):
+def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: bool = False, generate_hma: bool = False, hma_region: str = "europe", engine: str = "chrome", manual_open: bool = False, j2_pool_key_id: Optional[str] = None, check_free_gen_compact: bool = False, check_free_gen_steps: Optional[list[str]] = None):
     from app.services import j2proxy
     try:
         reservation = j2proxy.reserve_pool_launch(profile_id, j2_pool_key_id)
@@ -1907,12 +1929,12 @@ def auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: 
         _j2_error(error)
     try:
         return _auto_signup_endpoint(profile_id, keep_open, generate_ip, generate_hma,
-                                     hma_region, engine, manual_open, j2_pool_key_id)
+                                     hma_region, engine, manual_open, j2_pool_key_id, check_free_gen_compact, check_free_gen_steps)
     finally:
         j2proxy.release_pool_launch(reservation)
 
 
-def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: bool = False, generate_hma: bool = False, hma_region: str = "europe", engine: str = "chrome", manual_open: bool = False, j2_pool_key_id: Optional[str] = None):
+def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip: bool = False, generate_hma: bool = False, hma_region: str = "europe", engine: str = "chrome", manual_open: bool = False, j2_pool_key_id: Optional[str] = None, check_free_gen_compact: bool = False, check_free_gen_steps: Optional[list[str]] = None):
     import threading
     from pathlib import Path
 
@@ -4468,6 +4490,8 @@ def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip:
                 if signup_options["manual_open"]:
                     free_gen_tag = check_free_gen_full_flow(
                         page, profile_id, fast_first_step_ms=FREE_GEN_MANUAL_FIRST_WAIT_MS,
+                        **({'compact_view': True} if check_free_gen_compact else {}),
+                        **({'steps': check_free_gen_steps} if check_free_gen_steps is not None else {}),
                     )
                     return
 
@@ -4486,6 +4510,8 @@ def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip:
                             fast_first_step_ms=FREE_GEN_AUTO_FIRST_WAIT_MS,
                             confirm_reload=True, page_settle_ms=FREE_GEN_AUTO_SETTLE_MS,
                             negative_grace_ms=FREE_GEN_AUTO_NEGATIVE_GRACE_MS,
+                            **({'compact_view': True} if check_free_gen_compact else {}),
+                            **({'steps': check_free_gen_steps} if check_free_gen_steps is not None else {}),
                         )
                         if free_gen_tag == "không free":
                             keep_open = False

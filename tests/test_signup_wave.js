@@ -205,6 +205,28 @@ async function run() {
     assert(f.calls.includes('/api/j2proxy/auto-rotate-pool/k1'));
     assert(f.calls.includes('start:E:k1'));
   }
+  {
+    const f = fixture([{state: 'rotated'}]);
+    f.context.j2Config = {enabled: true, mode: 'pool', pool_key_ids: ['k1', 'k2']};
+    f.context.window._signup1v1Limit = 2;
+    for (const id of ['A','B','C','D','E']) await f.context.handleAutoSignupClick(id, {dataset:{}});
+    f.context.setSignupConcurrency(3);
+    assert.strictEqual(f.context.window._signupPendingLimit, 3);
+    assert.deepStrictEqual(f.calls, ['start:A:k1', 'start:B:k2']);
+    const first = f.context.window._signup1v1Active.get('A');
+    first.resultTag = 'không free';
+    f.context.onSignup1v1ProfileFinished('A', first);
+    assert.deepStrictEqual(f.calls, ['start:A:k1', 'start:B:k2']);
+    const second = f.context.window._signup1v1Active.get('B');
+    second.resultTag = 'free gen 1 720p';
+    f.context.onSignup1v1ProfileFinished('B', second);
+    await flush();
+    assert.strictEqual(f.context.window._signup1v1Limit, 3);
+    assert.strictEqual(f.context.window._signupPendingLimit, null);
+    assert(f.calls.includes('/api/j2proxy/auto-rotate-pool/k1'));
+    assert.strictEqual(f.context.window._signup1v1Active.size, 3);
+    assert.strictEqual(f.context.window._signup1v1Queue.length, 0);
+  }
   console.log('Signup wave tests passed');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

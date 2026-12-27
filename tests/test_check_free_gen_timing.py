@@ -398,3 +398,71 @@ class SignupFreeGenConfirmationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_compact_check_zoom_survives_navigation_and_reload():
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.route('https://higgsfield.ai/**', lambda route: route.fulfill(body='<html><body>fixture</body></html>', content_type='text/html'))
+            page.goto(URL)
+            manager = Mock()
+            manager.get_profile.return_value = SimpleNamespace(notes='')
+            manager.update_notes.return_value = True
+            with patch.object(profiles_api, 'manager', manager), \
+                 patch.object(profiles_api, 'read_free_gens', return_value={'count': 1, 'disabled': False, 'quality': '720p'}), \
+                 patch.object(profiles_api, 'FREE_GEN_GENJUTSU_SETTLE_MS', 0):
+                assert profiles_api.check_free_gen_full_flow(page, 'fixture', page_settle_ms=0, compact_view=True) == 'free gen 1 720p'
+            assert page.evaluate('document.documentElement.style.zoom') == '67%'
+            page.reload()
+            assert page.evaluate('document.documentElement.style.zoom') == '67%'
+            page.goto('https://higgsfield.ai/ai/video?model=happy-wan')
+            assert page.evaluate('document.documentElement.style.zoom') == '67%'
+        finally:
+            browser.close()
+
+
+
+def test_check_flow_skips_disabled_models_and_preserves_empty_selection():
+    page = Mock()
+    page.url = URL
+    manager = Mock()
+    manager.get_profile.return_value = SimpleNamespace(notes='old tag')
+    manager.update_notes.return_value = True
+    visits = []
+    def navigate(target, url, **kwargs):
+        visits.append(url)
+        target.url = url
+    def read(target, **kwargs):
+        if 'kling_4_5_preview' in target.url:
+            return {'count': 1, 'quality': '720p', 'disabled': False}
+        return {'count': 0, 'disabled': True}
+    with patch.object(profiles_api, 'manager', manager), \
+         patch.object(profiles_api, 'navigate_higgsfield', side_effect=navigate), \
+         patch.object(profiles_api, 'read_free_gens', side_effect=read):
+        tag = profiles_api.check_free_gen_full_flow(page, 'fixture', steps=['genjutsu', 'kling', 'genjutsu_final'])
+        assert tag == 'free gen 1 720p kling_4_5_preview'
+        assert all('happy-wan' not in url for url in visits)
+        manager.update_notes.reset_mock()
+        assert profiles_api.check_free_gen_full_flow(page, 'fixture', steps=[]) is None
+        manager.update_notes.assert_not_called()
+
+
+def test_check_flow_can_skip_initial_and_final_genjutsu():
+    page = Mock()
+    page.url = URL
+    manager = Mock()
+    manager.get_profile.return_value = SimpleNamespace(notes='old')
+    manager.update_notes.return_value = True
+    visits = []
+    def navigate(target, url, **kwargs):
+        visits.append(url)
+        target.url = url
+    with patch.object(profiles_api, 'manager', manager), \
+         patch.object(profiles_api, 'navigate_higgsfield', side_effect=navigate), \
+         patch.object(profiles_api, 'read_free_gens', return_value={'count': 0, 'disabled': True}):
+        assert profiles_api.check_free_gen_full_flow(page, 'fixture', steps=['happywan', 'kling']) == 'không free'
+    assert len(visits) == 2
+    assert 'happy-wan' in visits[0] and 'kling_4_5_preview' in visits[1]
+    page.reload.assert_not_called()

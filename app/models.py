@@ -68,6 +68,8 @@ class LaunchRequest(BaseModel):
     enable_ext_btn2: bool = False
     enable_ext: bool = False
     keep_open_after_check: bool = True
+    check_free_gen_compact: bool = False
+    check_free_gen_steps: Optional[list[str]] = None
     manual_open: bool = False
     auto_login: bool = True
     engine: str = "cloakbrowser"
