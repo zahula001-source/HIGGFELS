@@ -16,7 +16,7 @@ from app.models import ProfileCreate, LaunchRequest, CheckVideoReq, CancelGenReq
 from app.manager import manager
 from app.browser import (
     launch_profile_with_fallback, close_profile, is_running, list_running,
-    profile_debug_ports, profile_runtime_dir,
+    profile_debug_ports, profile_runtime_dir, profile_lock,
 )
 from app.browser_sessions import BROWSER_LABELS, STANDARD_ENGINES
 from app.browser_settings import PROFILE_PROXY_REQUIRED, browser_launch_options
@@ -61,7 +61,9 @@ def _start_video_worker(task_id, task, target, args, **kwargs):
                 check_video_task_ids.discard(task_id)
 
     worker = threading.Thread(target=run_and_release, args=args, kwargs=kwargs, daemon=True)
-    with _video_worker_lock:
+    # Serialize task registration with cleanup for this profile.  The worker
+    # itself can start as soon as the task is visible in video_tasks.
+    with profile_lock(profile_id), _video_worker_lock:
         if profile_id in _video_workers:
             raise HTTPException(409, "Profile đang chạy Tạo Video hoặc Check. Vui lòng đợi tác vụ hiện tại kết thúc.")
         _video_workers[profile_id] = task_id

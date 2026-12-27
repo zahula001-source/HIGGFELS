@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from app.core.state import pw_lock, video_tasks, video_tasks_chat, check_video_task_ids, MAX_RETRIES, save_video_tasks_cache
 from app.core.config import BASE_DIR, STATIC_DIR, DATA_DIR, PROFILES_FILE
 from app.models import ProfileCreate, LaunchRequest
-from app.manager import manager
+from app.manager import manager, account_file
 from app.browser_sessions import BROWSER_LABELS, STANDARD_ENGINES, record_browser_open, record_higgsfield_login
 from app import standard_browsers
 from app.browser import launch_profile_with_fallback, close_profile, is_running, list_running, profile_debug_ports
@@ -1577,7 +1577,7 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                             if email_input.count() > 0 and email_input.first.is_visible():
                                 p_obj = manager.get_profile(profile_id)
                                 if p_obj:
-                                    ms_acc_file = Path(p_obj.user_data_dir) / "ms_account.txt"
+                                    ms_acc_file = account_file(p_obj)
                                     if ms_acc_file.exists():
                                         parts = ms_acc_file.read_text(encoding="utf-8").strip().split("|")
                                         if len(parts) >= 2:
@@ -1719,7 +1719,7 @@ def run_video_automation(task_id, prompt, media_paths, profile_id, save_path, is
                 else:
                     if "quiz" in page.url:
                         raise Exception("Trình duyệt kẹt ở Quiz! Vui lòng hoàn thành Quiz bằng tay và thử lại.")
-                    ms_acc_file = Path(profile.user_data_dir) / "ms_account.txt"
+                    ms_acc_file = account_file(profile)
                     if not ms_acc_file.exists():
                         raise Exception(
                             "Profile chưa lưu tài khoản Microsoft (ms_account.txt). "

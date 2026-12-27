@@ -5,6 +5,7 @@ import random
 import threading
 from datetime import datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import List, Dict
 from .models import Profile, ProxyConfig
 from .browser_sessions import STANDARD_ENGINES
@@ -14,6 +15,32 @@ BASE_DIR = Path(__file__).parent.parent
 DATA_DIR = BASE_DIR / "data"
 PROFILES_FILE = DATA_DIR / "profiles.json"
 BROWSERS_DIR = DATA_DIR / "browsers"
+
+def account_file(profile):
+    """Prefer separately stored account data, falling back to older profiles."""
+    canonical = DATA_DIR / "accounts" / f"{profile.id}.txt"
+    legacy = Path(profile.user_data_dir) / "ms_account.txt"
+    chrome = BROWSERS_DIR / f"chrome136_{profile.id}" / "ms_account.txt"
+    for path in (canonical, legacy, chrome):
+        if path.is_file():
+            return path
+    return canonical
+
+
+def save_account(profile, raw):
+    target = DATA_DIR / "accounts" / f"{profile.id}.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    pending = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete=False) as handle:
+            pending = Path(handle.name)
+            handle.write(raw)
+        pending.replace(target)
+    finally:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+    return target
+
 
 class ProfileManager:
     def __init__(self):
@@ -87,7 +114,8 @@ class ProfileManager:
     def _save_fingerprint_file(self, profile: Profile):
         try:
             fp_file = Path(profile.user_data_dir) / "fingerprint.json"
-            fp_file.parent.mkdir(parents=True, exist_ok=True)
+            if not fp_file.parent.is_dir():
+                return
             # Fix JSON serializable - dung default=str de tranh loi Fingerprint object
             fp_file.write_text(json.dumps(profile.fingerprint, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
         except Exception as e:
@@ -137,7 +165,6 @@ class ProfileManager:
             fingerprint = {"os": os, "preset": True, "random_id": fingerprint["random_id"], "screen": fingerprint["screen"], "gpu": fingerprint["gpu"]}
 
         user_data_dir = str(BROWSERS_DIR / f"profile_{pid}")
-        Path(user_data_dir).mkdir(parents=True, exist_ok=True)
 
         profile = Profile(
             id=pid,
@@ -195,10 +222,11 @@ class ProfileManager:
                 shutil.rmtree(p.user_data_dir)
         except:
             pass
-        for prefix in ("chrome136", *STANDARD_ENGINES):
+        for prefix in ("chrome136", "aliasmode", *STANDARD_ENGINES):
             runtime = BROWSERS_DIR / f"{prefix}_{profile_id}"
             if runtime.resolve().parent == BROWSERS_DIR.resolve() and runtime.is_dir():
                 shutil.rmtree(runtime, ignore_errors=True)
+        (DATA_DIR / "accounts" / f"{profile_id}.txt").unlink(missing_ok=True)
         self.profiles = [x for x in self._load() if x.id != profile_id]
         self._save()
         return True
@@ -303,6 +331,7 @@ class ProfileManager:
             except:
                 continue
         
+        cookie_file.parent.mkdir(parents=True, exist_ok=True)
         cookie_file.write_text(json.dumps(normalized, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
         backup_file = DATA_DIR / f"cookies_backup_{profile_id}.json"
         backup_file.write_text(json.dumps(cookies_data, ensure_ascii=False, indent=2, default=str), encoding="utf-8")

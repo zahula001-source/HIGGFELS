@@ -36,7 +36,8 @@ def test_quick_import_skips_duplicates_without_creating_empty_cards(isolated_sto
         'name': 'First', 'ms_account': ' Test@Example.com |pw|token|guid|backup@fviainboxes.com'
     })
     assert first.status_code == 200
-    account_file = Path(store.list_profiles()[0].user_data_dir) / 'ms_account.txt'
+    account_file = profile_store.account_file(store.list_profiles()[0])
+    assert not Path(store.list_profiles()[0].user_data_dir).exists()
     saved = account_file.read_text(encoding='utf-8')
     duplicate = client.post('/api/profiles', json={'name': 'Copy', 'ms_account': 'test@example.COM|other'})
     assert duplicate.status_code == 409
@@ -53,7 +54,8 @@ def test_quick_import_skips_duplicates_without_creating_empty_cards(isolated_sto
     assert client.post(f'/api/profiles/{first_id}/set-ms-account', json={'raw': 'test@example.com|newpw'}).status_code == 200
     empty = store.create_profile('Empty')
     assert client.post(f'/api/profiles/{empty.id}/set-ms-account', json={'raw': 'TEST@example.com|pw'}).status_code == 409
-    assert not (Path(empty.user_data_dir) / 'ms_account.txt').exists()
+    assert not profile_store.account_file(empty).exists()
+    assert not Path(empty.user_data_dir).exists()
 
 
 def test_concurrent_import_requests_create_only_one_profile(isolated_store):
@@ -100,3 +102,22 @@ def test_bundle_and_lite_skip_existing_runtime_and_repeated_accounts(isolated_st
     assert response.json()['count'] == 1
     assert len(response.json()['errors']) == 1
     assert len(store.list_profiles()) == 3
+
+
+def test_quick_import_defers_browser_directories_and_keeps_accounts(isolated_store):
+    store, client, _ = isolated_store
+    ids = []
+    for i in range(10):
+        response = client.post('/api/profiles', json={
+            'name': f'Profile {i}', 'ms_account': f'user{i}@example.com|pw'
+        })
+        assert response.status_code == 200
+        ids.append(response.json()['id'])
+    profiles_list = store.list_profiles()
+    assert all(not Path(p.user_data_dir).exists() for p in profiles_list)
+    assert len(client.get('/api/profiles').json()) == 10
+    assert profile_store.account_file(store.get_profile(ids[0])).read_text(encoding='utf-8') == 'user0@example.com|pw'
+    from app.browser import profile_runtime_dir
+    runtime = Path(profile_runtime_dir(store.get_profile(ids[0]), 'aliasmode'))
+    assert runtime.is_dir()
+    assert not Path(store.get_profile(ids[0]).user_data_dir).exists()

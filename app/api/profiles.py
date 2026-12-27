@@ -7,7 +7,7 @@ import json
 import shutil
 import traceback
 from pathlib import Path
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Literal
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -21,9 +21,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from app.core.state import pw_lock, video_tasks, video_tasks_chat, check_video_task_ids, MAX_RETRIES
 from app.core.config import BASE_DIR, STATIC_DIR, DATA_DIR, PROFILES_FILE
 from app.models import ProfileCreate, ProfileProxyUpdate, LaunchRequest
-from app.manager import manager
+from app.manager import manager, account_file, save_account
 from app.downloads import connect_profile_browser
-from app.browser import launch_profile_with_fallback, close_profile, is_running, list_running, ensure_profile_network_mode, running_lock, running_browsers, register_runner_exit_callback, last_profile_engine
+from app.browser import launch_profile_with_fallback, close_profile, is_running, list_running, ensure_profile_network_mode, running_lock, running_browsers, register_runner_exit_callback, last_profile_engine, profile_lock
+from app.services import profile_cleanup
 from app.browser_settings import PROFILE_PROXY_REQUIRED, browser_launch_options, VERSION as CLOAK_VERSION
 from app.browser_sessions import STANDARD_ENGINES
 from app.standard_browsers import MANUAL_LOGIN
@@ -646,13 +647,13 @@ def _profile_account_emails(exclude_profile_id: str | None = None) -> set[str]:
         if exclude_profile_id and profile.id == exclude_profile_id:
             continue
         profile_emails = set()
-        for account_file in (
-            Path(profile.user_data_dir) / "ms_account.txt",
+        for candidate_file in (
+            account_file(profile),
             BASE_DIR / "data" / "browsers" / f"chrome136_{profile.id}" / "ms_account.txt",
         ):
             try:
-                if account_file.exists():
-                    email = _normalize_account_email(account_file.read_text(encoding="utf-8"))
+                if candidate_file.exists():
+                    email = _normalize_account_email(candidate_file.read_text(encoding="utf-8"))
                     if email:
                         profile_emails.add(email)
             except OSError:
@@ -696,11 +697,7 @@ def get_profiles():
                 pass
                 
         # MS account
-        ms_acc_file = Path(p.user_data_dir) / "ms_account.txt"
-        if not ms_acc_file.exists():
-            alt_acc = Path("data/browsers") / f"chrome136_{p.id}" / "ms_account.txt"
-            if alt_acc.exists():
-                ms_acc_file = alt_acc
+        ms_acc_file = account_file(p)
         d["ms_account"] = ""
         d["ms_email"] = ""
         d["recovery_email"] = ""
@@ -775,7 +772,7 @@ def create_profile(data: ProfileCreate):
         )
         if raw:
             try:
-                (Path(profile.user_data_dir) / 'ms_account.txt').write_text(raw, encoding='utf-8')
+                save_account(profile, raw)
             except OSError:
                 manager.delete_profile(profile.id)
                 raise HTTPException(500, "Không lưu được tài khoản; không tạo profile.")
@@ -795,6 +792,67 @@ def delete_profile(profile_id: str):
     if not ok:
         raise HTTPException(404, "Profile not found")
     return {"ok": True}
+
+
+class ProfileCleanupRequest(BaseModel):
+    profile_ids: List[str]
+    mode: Literal["cache", "reset"]
+
+
+def _cleanup_busy(profile_id):
+    if is_running(profile_id) or profile_cleanup.runtime_locked(manager.get_profile(profile_id)):
+        return True
+    with _signup_lock:
+        if profile_id in _running_signups or profile_id in _signup_restarting:
+            return True
+    for task in list(video_tasks.values()):
+        if isinstance(task, dict) and task.get("status") in ("running", "pending") and task.get("params", {}).get("profile_id") == profile_id:
+            return True
+    return False
+
+
+def _cleanup_profiles(request: ProfileCleanupRequest, *, execute: bool):
+    ids = list(dict.fromkeys(request.profile_ids))
+    if not ids or len(ids) > 2000:
+        raise HTTPException(400, "Hãy chọn từ 1 đến 2.000 profile")
+    result = {"selected": len(ids), "eligible": 0, "skipped_busy": 0,
+              "missing": 0, "without_account": 0, "errors": 0, "bytes": 0}
+    for profile_id in ids:
+        # Share the launch lock so a browser cannot start while its files are removed.
+        with profile_lock(profile_id), manager._lock:
+            profile = manager.get_profile(profile_id)
+            if not profile:
+                result["missing"] += 1
+                continue
+            try:
+                if _cleanup_busy(profile_id):
+                    result["skipped_busy"] += 1
+                    continue
+                targets = profile_cleanup.cleanup_targets(profile, request.mode)
+                size = sum(profile_cleanup.tree_size(path) for path in targets)
+                has_account = account_file(profile).is_file()
+                if not has_account:
+                    result["without_account"] += 1
+                if execute:
+                    if request.mode == "reset":
+                        profile_cleanup.preserve_account(profile)
+                    size = profile_cleanup.remove_targets(targets)
+                result["eligible"] += 1
+                result["bytes"] += size
+            except (OSError, ValueError) as exc:
+                print(f"Không dọn được profile {profile_id}: {type(exc).__name__}", flush=True)
+                result["errors"] += 1
+    return result
+
+
+@router.post("/api/profile-cleanup/preview")
+def preview_profile_cleanup(request: ProfileCleanupRequest):
+    return _cleanup_profiles(request, execute=False)
+
+
+@router.post("/api/profile-cleanup/run")
+def run_profile_cleanup(request: ProfileCleanupRequest):
+    return _cleanup_profiles(request, execute=True)
 
 @router.post("/api/profiles/{profile_id}/duplicate")
 def duplicate_profile(profile_id: str):
@@ -1081,8 +1139,7 @@ def export_bundle(payload: dict = Body(...)):
         }
         # Đọc ms_account.txt (kiểm tra cả user_data_dir và chrome136 runtime)
         ms_account_text = None
-        for candidate_dir in (Path(p.user_data_dir), BASE_DIR / "data" / "browsers" / f"chrome136_{p.id}"):
-            ms_file = candidate_dir / "ms_account.txt"
+        for ms_file in (account_file(p),):
             if ms_file.exists():
                 try:
                     text_content = ms_file.read_text(encoding="utf-8").strip()
@@ -1168,16 +1225,10 @@ def import_bundle(payload: dict = Body(...)):
                     ms_text = ms_text.get("email") or ms_text.get("ms_email") or ""
                 if ms_text:
                     try:
-                        (Path(new_p.user_data_dir) / "ms_account.txt").write_text(str(ms_text), encoding="utf-8")
+                        save_account(new_p, str(ms_text))
                     except OSError:
                         manager.delete_profile(new_p.id)
                         raise
-                    try:
-                        runtime_dir = BASE_DIR / "data" / "browsers" / f"chrome136_{new_p.id}"
-                        runtime_dir.mkdir(parents=True, exist_ok=True)
-                        (runtime_dir / "ms_account.txt").write_text(str(ms_text), encoding="utf-8")
-                    except OSError:
-                        pass
 
                 # Lưu imported_cookies.json
                 if entry.get("imported_cookies"):
@@ -1476,8 +1527,7 @@ def export_lite_session_endpoint(payload: dict = Body(default={})):
                     break
 
             # 3. Đọc ms_account.txt, fingerprint.json
-            for candidate in candidate_dirs:
-                ms_f = candidate / "ms_account.txt"
+            for ms_f in (account_file(p),):
                 if ms_f.is_file():
                     try:
                         zipf.writestr(f"{p_prefix}/ms_account.txt", ms_f.read_text(encoding="utf-8"))
@@ -1598,8 +1648,7 @@ async def import_lite_session_endpoint(file: UploadFile = File(...)):
 
                         # Ghi ms_account.txt
                         if account_raw:
-                            for tdir in target_dirs:
-                                (tdir / "ms_account.txt").write_text(account_raw, encoding="utf-8")
+                            save_account(new_p, account_raw)
 
                         # Ghi fingerprint.json
                         fp_path = f"{p_folder}/fingerprint.json"
@@ -1880,10 +1929,11 @@ def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip:
         generate_hma = False
     _clear_stale_signup_state(profile_id)
     from app.browser import profile_debug_ports, profile_runtime_dir
-    runtime_dir = profile_runtime_dir(profile, engine)
     signup_runner = None
 
-    with _signup_lock:
+    # Register the worker before allowing cleanup to inspect this profile.
+    with profile_lock(profile_id), _signup_lock:
+        runtime_dir = profile_runtime_dir(profile, engine)
         manual_pid = _manual_open_sessions.get(profile_id)
         if manual_pid is not None:
             # Protect only this manually opened runner, not a later new session.
@@ -2363,7 +2413,7 @@ def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip:
                 recovery_email = None
                 recovery_password = None
                 is_v2_account = False
-                ms_acc_file = Path(profile.user_data_dir) / "ms_account.txt"
+                ms_acc_file = account_file(profile)
                 if ms_acc_file.exists():
                     try:
                         raw_acc = ms_acc_file.read_text(encoding="utf-8").strip()
@@ -4081,7 +4131,7 @@ def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip:
                             try:
                                 live_profile = manager.get_profile(profile_id)
                                 if live_profile:
-                                    ms_acc_file = Path(live_profile.user_data_dir) / "ms_account.txt"
+                                    ms_acc_file = account_file(live_profile)
                                     if ms_acc_file.exists():
                                         old_acc = ms_acc_file.read_text(encoding="utf-8").strip()
                                         if old_acc and "|" in old_acc:
@@ -4174,7 +4224,7 @@ def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip:
                                         try:
                                             live_profile = manager.get_profile(profile_id)
                                             if live_profile:
-                                                ms_acc_file = Path(live_profile.user_data_dir) / "ms_account.txt"
+                                                ms_acc_file = account_file(live_profile)
                                                 if ms_acc_file.exists():
                                                     old_acc = ms_acc_file.read_text(encoding="utf-8").strip()
                                                     if old_acc and "|" in old_acc:
@@ -4530,9 +4580,7 @@ def set_ms_account(profile_id: str, payload: dict = Body(...)):
         if normalized_email in _profile_account_emails(exclude_profile_id=profile_id):
             raise HTTPException(409, f"Email {email} đã tồn tại ở profile khác, không lưu trùng")
 
-        acc_file = Path(profile.user_data_dir) / "ms_account.txt"
-        acc_file.parent.mkdir(parents=True, exist_ok=True)
-        acc_file.write_text(raw, encoding="utf-8")
+        save_account(profile, raw)
     
     return {"ok": True, "email": email, "message": f"Đã lưu tài khoản {email}"}
 

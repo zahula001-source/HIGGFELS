@@ -109,6 +109,37 @@
       border-radius: 8px;
     }
 
+
+    /* Compact navigation groups keep the original controls and handlers intact. */
+    .menu-group { position: relative; }
+    .menu-group > summary {
+      list-style: none; cursor: pointer; display: inline-flex; align-items: center;
+      gap: 7px; padding: 8px 12px; border: 1px solid #334155; border-radius: 8px;
+      background: #182235; color: #dbeafe; font-size: 12px; font-weight: 700;
+      white-space: nowrap; user-select: none;
+    }
+    .menu-group > summary::-webkit-details-marker { display: none; }
+    .menu-group > summary::after { content: '▾'; color: #94a3b8; }
+    .menu-group[open] > summary { border-color: #22b8cf; background: #173348; }
+    .menu-group > summary:focus-visible { outline: 2px solid #67e8f9; outline-offset: 2px; }
+    .menu-panel {
+      position: absolute; top: calc(100% + 6px); left: 0; z-index: 1100;
+      display: flex; flex-direction: column; align-items: stretch; gap: 7px;
+      width: max-content; min-width: 220px; max-width: min(360px, 90vw);
+      padding: 10px; border: 1px solid #334155; border-radius: 10px;
+      background: #111b2c; box-shadow: 0 12px 30px #000a;
+    }
+    .menu-panel > .btn, .menu-panel > div:not(#exportCookieDropdownWrap) { justify-content: flex-start; }
+    .menu-panel > span { display: none; }
+    .tabs-nav { position: relative; z-index: 100; }
+    .tabs-nav .menu-panel { left: auto; right: 0; }
+    .toolbar-row-actions { gap: 8px; }
+    .toolbar-row-settings { gap: 10px; }
+    @media (max-width: 700px) {
+      .menu-panel { position: fixed; left: 12px; right: 12px; width: auto; max-width: none; }
+      .toolbar { position: relative; top: auto; }
+    }
+
     .btn {
       border: none;
       cursor: pointer;
@@ -322,8 +353,12 @@
       border-color: rgba(255, 115, 0, 0.3);
     }
 
+    .card-proxy-row { display: flex; align-items: center; gap: 8px; }
+    .card-os { font-size: 10px; color: #64748b; }
     .card-proxy {
-      width: 100%;
+      display: block;
+      width: 52%;
+      max-width: 100%;
       text-align: left;
       font-family: inherit;
       cursor: pointer;
@@ -393,12 +428,13 @@
 
     .card-infos {
       display: flex;
-      gap: 12px;
-      font-size: 11px;
+      gap: 4px 6px;
+      font-size: 9px;
       color: #64748b;
-      margin: 6px 0;
+      margin: 0;
       flex-wrap: wrap;
     }
+    .card-infos span { white-space: nowrap; }
 
     .card-actions {
       display: flex;
@@ -416,14 +452,16 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 8px;
+      gap: 4px 8px;
+      flex-wrap: wrap;
     }
 
     .card-created-at {
-      font-size: 14px;
+      font-size: 11px;
       color: #e2e8f0;
       font-weight: 700;
       letter-spacing: .15px;
+      white-space: nowrap;
     }
 
     .modal-overlay {
@@ -776,6 +814,42 @@
         transform: rotate(360deg)
       }
     }
+    .cleanup-dialog { width:min(880px, 96vw); max-width:880px !important; padding:0 !important; overflow:hidden; }
+    .cleanup-head { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; padding:22px 24px 18px; border-bottom:1px solid #263348; }
+    .cleanup-head h2 { margin:0 0 6px; font-size:20px; }
+    .cleanup-head p { color:#a5b4c9; font-size:13px; line-height:1.5; }
+    .cleanup-close { color:#94a3b8; background:transparent; border:0; font-size:25px; line-height:1; cursor:pointer; }
+    .cleanup-body { padding:18px 24px; overflow-y:auto; max-height:calc(90vh - 150px); }
+    .cleanup-label { color:#e2e8f0; font-size:13px; font-weight:700; }
+    .cleanup-filter { display:flex; align-items:end; gap:12px; flex-wrap:wrap; margin:8px 0 14px; }
+    .cleanup-filter-field { flex:1 1 210px; }
+    .cleanup-filter-field label { display:block; margin-bottom:6px; color:#94a3b8; font-size:12px; }
+    .cleanup-filter .input { width:100%; min-height:38px; }
+    .cleanup-list-head { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-bottom:8px; }
+    .cleanup-list-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    .cleanup-list { height:210px; overflow:auto; border:1px solid #334155; border-radius:9px; background:#0c1423; }
+    .cleanup-row { display:flex; gap:10px; align-items:center; padding:10px 12px; border-bottom:1px solid #202e42; cursor:pointer; font-size:13px; }
+    .cleanup-row:last-child { border-bottom:0; }
+    .cleanup-row:hover { background:#17263b; }
+    .cleanup-row:has(input:checked) { background:#113744; box-shadow:inset 3px 0 #22d3ee; }
+    .cleanup-row:focus-within { outline:2px solid #22d3ee; outline-offset:-2px; }
+    .cleanup-row input { width:16px; height:16px; accent-color:#22d3ee; flex:none; }
+    .cleanup-row-main { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#e2e8f0; }
+    .cleanup-row-tag { color:#94a3b8; max-width:38%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .cleanup-modes { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:9px; }
+    .cleanup-mode { display:flex; gap:10px; align-items:flex-start; padding:12px; border:1px solid #334155; border-radius:9px; cursor:pointer; background:#111d2e; }
+    .cleanup-mode:has(input:checked) { border-color:#22bcd3; background:#102d3a; }
+    .cleanup-mode input { margin-top:3px; accent-color:#22d3ee; }
+    .cleanup-mode strong { display:block; font-size:13px; color:#f1f5f9; }
+    .cleanup-mode small { display:block; margin-top:4px; color:#a5b4c9; font-size:12px; line-height:1.45; }
+    .cleanup-status { margin-top:12px; padding:10px 12px; border-radius:8px; background:#101b2b; color:#cbd5e1; font-size:13px; line-height:1.5; white-space:pre-wrap; }
+    .cleanup-status:empty { display:none; }
+    .cleanup-footer { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding:14px 24px; border-top:1px solid #263348; background:#111c2a; }
+    .cleanup-footer-actions { display:flex; gap:8px; flex-wrap:wrap; }
+    .cleanup-footer button:disabled { opacity:.42; cursor:not-allowed; }
+    .card.profile-selected { outline:2px solid #22d3ee; outline-offset:-2px; }
+    .profile-select-checkbox { width:15px; height:15px; margin-right:7px; flex:none; accent-color:#22d3ee; cursor:pointer; }
+    @media (max-width:600px) { .cleanup-modes { grid-template-columns:1fr; } .cleanup-head,.cleanup-body { padding:16px; } .cleanup-footer { padding:12px 16px; } .cleanup-row-tag { display:none; } }
   </style>
 </head>
 
@@ -842,6 +916,7 @@
       </div>
 
       <div style="display:inline-flex; flex-wrap:wrap; align-items:center; gap:6px;">
+        <details class="menu-group"><summary>⚙️ Cài đặt</summary><div class="menu-panel">
         <button id="headerTelegramBtn" class="btn btn-ghost"
           style="padding:4px 8px; font-size:12px; height:auto; border-radius:6px; border-color:#334155; background:#1e293b; transition:0.2s;"
           onclick="openTelegramModal()">📲 Telegram</button>
@@ -872,6 +947,8 @@
             title="Bật: Chặn tải Ảnh & Video trên trình duyệt để cực kỳ nhẹ máy">🚫 Chặn Ảnh/Video</label>
         </div>
 
+        </div></details>
+        <details class="menu-group"><summary>🌐 Mạng &amp; VPN</summary><div class="menu-panel">
         <div
           style="display:flex; align-items:center; gap:6px; border:1px solid #334155; padding: 4px 8px; border-radius: 6px; background: #1e293b;">
           <input type="checkbox" id="globalGenerateIp" checked onchange="onGenerateIpChange(this); saveUIState()"
@@ -916,6 +993,7 @@
         <button type="button" class="btn btn-ghost" onclick="openVpnCountryList('surfshark', this)"
           aria-haspopup="dialog"
           style="padding:4px 8px;font-size:12px;white-space:nowrap;border-color:#0e7490;color:#67e8f9;background:#123044;">🌍 Quốc gia Surfshark</button>
+        </div></details>
       </div>
     </div>
 
@@ -926,6 +1004,7 @@
         <div class="toolbar-row-actions">
           <button class="btn btn-primary" onclick="openModal()">+ Tạo Profile Mới</button>
 
+          <details class="menu-group"><summary>📥 Nhập / Xuất</summary><div class="menu-panel">
           <div style="position:relative;display:inline-block;" id="exportCookieDropdownWrap">
             <button class="btn btn-ghost" onclick="toggleExportDropdown()" id="exportCookieMainBtn">📤 Xuất Profile
               ▾</button>
@@ -962,8 +1041,19 @@
             style="background:#3b0764; border:1px solid #a855f7; color:#f3e8ff; font-weight:bold;"
             title="Nhập file ZIP Lite Session từ máy khác sang (giữ nguyên phiên đăng nhập)">📦 Nhập Lite Session
             (.zip)</button>
+          </div></details>
+          <button class="btn btn-ghost" type="button" onclick="openProfileCleanup()"
+            style="border:1px solid #0891b2;color:#67e8f9;" title="Dọn cache hoặc đặt lại trình duyệt, giữ thẻ tài khoản">🧹 Dọn trình duyệt</button>
+          <div id="profileSelectionActions" style="display:none;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span id="profileSelectionCount" style="color:#67e8f9;font-size:12px;font-weight:700;"></span>
+            <button class="btn btn-sm btn-ghost" type="button" onclick="openProfileCleanup()">🧹 Dọn đã chọn</button>
+            <button class="btn btn-sm btn-ghost" type="button" onclick="exportSelectedBundles()">📤 Xuất đã chọn</button>
+            <button class="btn btn-sm btn-danger" type="button" onclick="deleteSelectedProfiles()">🗑 Xóa đã chọn</button>
+            <button class="btn btn-sm btn-ghost" type="button" onclick="clearProfileSelection()">Bỏ chọn</button>
+          </div>
           <input type="file" id="liteSessionFileInput" accept=".zip" style="display:none;"
             onchange="handleLiteSessionFile(event)">
+          <details class="menu-group"><summary>🧰 Thao tác khác</summary><div class="menu-panel">
           <button class="btn btn-ghost" onclick="openBulkDeleteModal()"
             style="background:#450a0a; border:1px solid #dc2626; color:#fca5a5;">🗑️ Xóa Hàng Loạt</button>
           <button class="btn btn-ghost" onclick="manageExtensions(null)"
@@ -972,6 +1062,7 @@
             style="border:1px solid #10b981; color:#10b981; font-weight: bold; background: rgba(16,185,129,0.1);">🔍
             Check Free Gen</button>
 
+          </div></details>
           <div id="profileFileActions">
             <div id="videoFileActions" style="display:flex;align-items:center;gap:6px;">
               <label class="btn btn-ghost" style="padding:4px 8px;" title="Chọn thư mục lưu video">
@@ -985,13 +1076,14 @@
             </div>
           </div>
           <div style="margin-left:auto; display:flex; align-items:center;">
-            <input id="searchInput" class="search-box" placeholder="🔍 Tìm tên, proxy, OS..."
-              oninput="filterProfiles()">
+            <input id="searchInput" class="search-box" placeholder="🔍 Tìm tất cả tài khoản..."
+              oninput="profileSearchChanged()">
           </div>
         </div>
 
         <!-- HÀNG 2: CÁC CÀI ĐẶT TỰ ĐỘNG & ENGINE TRÌNH DUYỆT -->
         <div class="toolbar-row-settings">
+          <details class="menu-group"><summary>🤖 Tự động</summary><div class="menu-panel">
           <div style="display:flex; align-items:center; gap:6px; cursor:pointer;"
             onclick="const chk=document.getElementById('globalEnableExt'); chk.checked=!chk.checked; localStorage.setItem('globalEnableExt', chk.checked);">
             <input type="checkbox" id="globalEnableExt" onchange="localStorage.setItem('globalEnableExt', this.checked)"
@@ -1026,6 +1118,7 @@
 
           <span style="color:#334155;">|</span>
 
+          </div></details>
           <div id="signupConcurrencyControl" style="display:flex;position:relative;align-items:center;gap:6px;"
             oncontextmenu="openSignupConcurrencyMenu(event)">
             <input type="checkbox" id="globalSequentialSignup"
@@ -1112,7 +1205,7 @@
         </div>
       </div> <!-- end toolbar -->
 
-      <div id="profilesGrid" class="grid"></div>
+      <div id="profilesGrid" class="grid" onclick="handleProfileGridClick(event)" onmousedown="if(event.shiftKey &amp;&amp; !event.target.closest('button, input, select, textarea, a')) event.preventDefault()"></div>
       <div id="emptyState" class="empty" style="display:none;">
         <div style="font-size:48px;margin-bottom:16px;">📦</div>
         <h3>Chua co profile nao</h3>
@@ -1123,7 +1216,10 @@
 
     <!-- ======= TAB: TAO VIDEO ======= -->
     <div id="tab-video" class="tab-content">
-      <div id="videoTabFileActions" class="toolbar-row-actions" style="margin-bottom:10px;"></div>
+      <div class="toolbar-row-actions" style="margin-bottom:10px;">
+        <div id="videoTabFileActions" style="display:flex;align-items:center;"></div>
+        <span id="videoFreeType1Count" role="status" aria-label="Số tài khoản Free gen 720p - Loại 1 còn lại" title="Số tài khoản Free gen 720p - Loại 1 còn lại" style="display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid #047857;border-radius:7px;background:#064e3b;color:#a7f3d0;font-size:12px;font-weight:700;">…</span>
+      </div>
 
       <div id="videoFormsContainer"
         style="display:grid;grid-template-columns:repeat(auto-fill, minmax(min(400px, 100%), 1fr));gap:16px;">
@@ -1135,6 +1231,50 @@
 
 
 
+  <div id="profileCleanupModal" class="modal-overlay" onclick="if(event.target===this) closeProfileCleanup()">
+    <div class="modal lg cleanup-dialog" role="dialog" aria-modal="true" aria-labelledby="profileCleanupTitle" onkeydown="if(event.key==='Escape') closeProfileCleanup()">
+      <div class="cleanup-head">
+        <div><h2 id="profileCleanupTitle">🧹 Dọn dữ liệu trình duyệt</h2>
+          <p>Giữ thẻ và thông tin Dán mail. Profile đang mở hoặc chạy tác vụ sẽ được bỏ qua.</p></div>
+        <button class="cleanup-close" type="button" onclick="closeProfileCleanup()" aria-label="Đóng">&times;</button>
+      </div>
+      <div class="cleanup-body">
+        <div id="profileCleanupBackendWarning" class="cleanup-status" role="alert" hidden style="color:#fbbf24;margin:0 0 14px;"></div>
+        <div class="cleanup-label">1. Chọn tài khoản cần dọn</div>
+        <div class="cleanup-filter">
+          <div class="cleanup-filter-field"><label for="profileCleanupTag">Lọc theo tag</label>
+            <select id="profileCleanupTag" class="input" onchange="cleanupTagChanged()">
+              <option value="all">Tất cả</option><option value="notfree">Không free</option>
+              <option value="free720type1">Free gen 720p - Loại 1</option><option value="free720type2">Free gen 720p - Loại 2</option>
+              <option value="free">Free gen khác</option><option value="free480">Free gen 480p</option>
+              <option value="done">Đã ra video</option><option value="genning">Đang tạo video</option>
+              <option value="seedance60">Seedance 2.5-60s</option><option value="other">Chưa check / Khác</option><option value="error">Lỗi / Cần đăng nhập</option>
+            </select></div>
+          <div class="cleanup-filter-field"><label for="profileCleanupSearch">Tìm tài khoản</label>
+            <input id="profileCleanupSearch" class="input" placeholder="Nhập tên hoặc email..." oninput="renderCleanupList()"></div>
+        </div>
+        <div class="cleanup-list-head"><span id="profileCleanupVisible" style="color:#94a3b8;font-size:12px;"></span>
+          <label style="color:#cbd5e1;font-size:12px;"><input id="profileCleanupOnlySelected" type="checkbox" onchange="renderCleanupList()"> Chỉ hiện thẻ đã chọn</label>
+          <div class="cleanup-list-actions"><button class="btn btn-sm btn-ghost" type="button" onclick="cleanupSelectTag()">Chọn tất cả đang hiện</button>
+            <button class="btn btn-sm btn-ghost" type="button" onclick="cleanupClearSelection()">Bỏ chọn</button></div></div>
+        <div id="profileCleanupList" class="cleanup-list"></div>
+        <div class="cleanup-label" style="margin-top:18px;">2. Chọn cách dọn</div>
+        <div class="cleanup-modes">
+          <label class="cleanup-mode"><input type="radio" name="profileCleanupMode" value="cache" checked onchange="cleanupInvalidatePreview()">
+            <span><strong>Dọn cache</strong><small>Giữ cookie và phiên đăng nhập. Giải phóng dữ liệu tạm.</small></span></label>
+          <label class="cleanup-mode"><input type="radio" name="profileCleanupMode" value="reset" onchange="cleanupInvalidatePreview()">
+            <span><strong>Đặt lại trình duyệt</strong><small>Xóa phiên đăng nhập, lịch sử và dữ liệu website. Cần đăng nhập lại.</small></span></label>
+        </div>
+        <div id="profileCleanupStatus" class="cleanup-status" role="status"></div>
+      </div>
+      <div class="cleanup-footer">
+        <span id="profileCleanupCount" style="color:#67e8f9;font-size:13px;font-weight:700;"></span>
+        <div class="cleanup-footer-actions"><button class="btn btn-ghost" type="button" onclick="closeProfileCleanup()">Đóng</button>
+          <button id="profileCleanupPreview" class="btn btn-ghost" type="button" onclick="previewProfileCleanup()">Tính dung lượng</button>
+          <button id="profileCleanupRun" class="btn btn-danger" type="button" disabled onclick="runProfileCleanup()">Dọn đã chọn</button></div>
+      </div>
+    </div>
+  </div>
   <div id="modalOverlay" class="modal-overlay" onclick="if(event.target==this) closeModal()">
     <div class="modal">
       <h2>Tao Profile Chrome Moi Hoan Toan</h2>
@@ -2336,12 +2476,14 @@
     }
 
     async function loadProfiles() {
-      if (document.activeElement && document.activeElement.tagName === 'INPUT' && document.activeElement.closest('.card-header')) {
+      if (document.activeElement && document.activeElement.tagName === 'INPUT' && document.activeElement.type !== 'checkbox' && document.activeElement.closest('.card-header')) {
         return; // Đang edit tên thì không refresh lại danh sách để tránh mất focus
       }
       try {
         const res = await fetch("/api/profiles");
         allProfiles = await res.json();
+        const availableIds = new Set(allProfiles.map(p => p.id));
+        selectedProfileIds = new Set([...selectedProfileIds].filter(id => availableIds.has(id)));
         let changed = false;
         for (const profile of allProfiles) {
           if (pendingProfileEngines[profile.id] && pendingProfileEngines[profile.id] === profile.remembered_engine) {
@@ -2352,12 +2494,55 @@
         if (changed) localStorage.setItem("pendingProfileEngines", JSON.stringify(pendingProfileEngines));
         updateBrowserInfo();
         filterProfiles();
+          if (document.getElementById('profileCleanupModal')?.classList.contains('active')) renderCleanupList();
         document.getElementById("totalProfiles").textContent = allProfiles.length;
         populateVideoProfiles();
       } catch (e) { console.error(e); }
     }
 
     let activeProfileTag = 'all';
+    let selectedProfileIds = new Set();
+    let deletingSelectedProfiles = false;
+
+    function updateProfileSelectionUI() {
+      const cards = [...document.querySelectorAll('#profilesGrid .card[data-profile-id]')];
+      const visible = new Set(cards.map(card => card.dataset.profileId));
+      cards.forEach(card => {
+        const selected = selectedProfileIds.has(card.dataset.profileId);
+        card.classList.toggle('profile-selected', selected);
+        const checkbox = card.querySelector('[data-profile-select]');
+        if (checkbox) checkbox.checked = selected;
+      });
+      const hidden = [...selectedProfileIds].filter(id => !visible.has(id)).length;
+      document.getElementById('profileSelectionCount').textContent = `Đã chọn ${selectedProfileIds.size} thẻ` + (hidden ? ` (${hidden} thẻ đang ẩn)` : '');
+      document.getElementById('profileSelectionActions').style.display = selectedProfileIds.size ? 'inline-flex' : 'none';
+    }
+    function clearProfileSelection() {
+      selectedProfileIds.clear();
+      updateProfileSelectionUI();
+    }
+    function handleProfileGridClick(event) {
+      const card = event.target.closest('.card[data-profile-id]');
+      if (!card) return;
+      const id = card.dataset.profileId;
+      const checkbox = event.target.closest('[data-profile-select]');
+      if (checkbox) {
+        if (checkbox.checked) selectedProfileIds.add(id); else selectedProfileIds.delete(id);
+      } else {
+        const control = event.target.closest('button, a, select, textarea, input, [onclick], [contenteditable]');
+        if (control && card.contains(control)) return;
+        if (event.shiftKey || event.ctrlKey || event.metaKey) {
+          if (selectedProfileIds.has(id)) selectedProfileIds.delete(id); else selectedProfileIds.add(id);
+        } else {
+          selectedProfileIds = new Set([id]);
+        }
+      }
+      updateProfileSelectionUI();
+    }
+    function selectedProfilesForAction(id = null) {
+      if (id && !selectedProfileIds.has(id)) return [id];
+      return selectedProfileIds.size ? [...selectedProfileIds] : id ? [id] : [];
+    }
     let profileJumpTarget = '';
     let profileJumpUntil = 0;
     const profileSortOrder = document.getElementById('profileSortOrder');
@@ -2383,8 +2568,79 @@
     function profileNote(p) {
       return (p.notes || '').toLowerCase().replace(/\s+/g, ' ').trim();
     }
+    const tagStorageKey = 'profileCustomTagsV1';
+    const hiddenTagStorageKey = 'profileHiddenTagsV1';
+    function readTagSetting(key) {
+      try { const value = JSON.parse(localStorage.getItem(key) || '[]'); return Array.isArray(value) ? value.filter(x => typeof x === 'string') : []; }
+      catch (_) { return []; }
+    }
+    function customTagKey(name) { return 'custom:' + name.toLowerCase().replace(/\s+/g, ' ').trim(); }
+    function registerCustomTag(name) {
+      name = name.trim();
+      if (!name || ['all', 'other'].includes(categorizeProfile({notes:name}).groupKey) === false || profileMatchesTag({notes:name}, 'seedance60') || profileMatchesTag({notes:name}, 'genning')) return;
+      const tags = readTagSetting(tagStorageKey);
+      if (!tags.some(t => customTagKey(t) === customTagKey(name))) {
+        tags.push(name);
+        localStorage.setItem(tagStorageKey, JSON.stringify(tags));
+      }
+    }
+    function renderCustomTags() {
+      const filters = document.getElementById('profileTagFilters');
+      filters.querySelectorAll('[data-custom-tag]').forEach(el => el.remove());
+      const hidden = readTagSetting(hiddenTagStorageKey);
+      filters.querySelectorAll('.profile-tag-btn:not([data-custom-tag])').forEach(btn => {
+        btn.style.display = hidden.includes(btn.dataset.tag) ? 'none' : '';
+      });
+      for (const name of readTagSetting(tagStorageKey)) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-sm profile-tag-btn ' + (activeProfileTag === customTagKey(name) ? 'btn-primary' : 'btn-ghost');
+        btn.dataset.tag = customTagKey(name);
+        btn.dataset.customTag = name;
+        btn.dataset.label = '🏷️ ' + name;
+        btn.title = 'Nhấn chuột phải để xóa tag';
+        btn.addEventListener('click', () => setProfileTag(btn.dataset.tag));
+        filters.appendChild(btn);
+      }
+    }
+    async function deleteProfileTag(tag, label) {
+      const affected = allProfiles.filter(p => profileMatchesTag(p, tag));
+      let replacement = '';
+      if (affected.length) {
+        const input = prompt(`Tag "${label}" có ${affected.length} profile. Nhập tên tag muốn chuyển đến (để trống để bỏ tag):`, '');
+        if (input === null) return;
+        replacement = input.trim();
+        if (replacement && profileMatchesTag({notes: replacement}, tag)) { alert('Hãy chọn tag khác với tag đang xóa.'); return; }
+      }
+      if (!confirm(`Xóa tag "${label}"? ${affected.length} profile sẽ ${replacement ? 'chuyển sang tag "' + replacement + '"' : 'được bỏ tag'}.`)) return;
+      let failed = 0;
+      for (const p of affected) {
+        try {
+          const res = await fetch(`/api/profiles/${encodeURIComponent(p.id)}/notes`, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({notes:replacement})});
+          const data = await res.json();
+          if (!res.ok || !data.ok) throw new Error();
+          p.notes = replacement;
+        } catch (_) { failed++; }
+      }
+      if (replacement) registerCustomTag(replacement);
+      if (!failed) {
+        if (tag.startsWith('custom:')) localStorage.setItem(tagStorageKey, JSON.stringify(readTagSetting(tagStorageKey).filter(t => customTagKey(t) !== tag)));
+        else localStorage.setItem(hiddenTagStorageKey, JSON.stringify([...new Set([...readTagSetting(hiddenTagStorageKey), tag])]));
+        if (activeProfileTag === tag) activeProfileTag = 'all';
+      }
+      await loadProfiles();
+      if (failed) alert(`Không chuyển được ${failed} profile. Tag vẫn được giữ; hãy thử lại.`);
+      else showToast(`✅ Đã xóa tag và chuyển ${affected.length} profile.`);
+    }
+    document.getElementById('profileTagFilters').addEventListener('contextmenu', event => {
+      const btn = event.target.closest('.profile-tag-btn');
+      if (!btn || ['all', 'other'].includes(btn.dataset.tag)) return;
+      event.preventDefault();
+      deleteProfileTag(btn.dataset.tag, btn.dataset.customTag || btn.dataset.label || btn.textContent.trim());
+    });
     function profileMatchesTag(p, tag) {
       const n = profileNote(p);
+      if (tag.startsWith('custom:')) return customTagKey(n) === tag;
       const notFree = n.includes('không free') || n.includes('khong free');
       const isFree = n.includes('free gen') && !notFree;
       const isGenerating = n.includes('đang tạo video') || n.includes('dang tao video');
@@ -2396,6 +2652,167 @@
       if (tag === 'other' && (isGenerating || isSeedance)) return false;
       // Use the video picker categories for the remaining groups.
       return categorizeProfile(p).groupKey === tag;
+    }
+    let cleanupSelection = new Set();
+    let cleanupPreview = null;
+    let cleanupWorking = false;
+    let cleanupApiReady = true;
+    let cleanupFocusId = null;
+
+    function cleanupMode() {
+      return document.querySelector('input[name="profileCleanupMode"]:checked').value;
+    }
+    function cleanupInvalidatePreview() {
+      cleanupPreview = null;
+      document.getElementById('profileCleanupRun').disabled = true;
+      document.getElementById('profileCleanupStatus').textContent = '';
+    }
+    function openProfileCleanup(id = null) {
+      const ids = selectedProfilesForAction(id);
+      cleanupSelection = new Set(ids);
+      cleanupFocusId = ids.length === 1 ? ids[0] : null;
+      document.getElementById('profileCleanupOnlySelected').checked = ids.length > 1;
+      document.getElementById('profileCleanupTag').value = ids.length ? 'all' : activeProfileTag;
+      document.getElementById('profileCleanupSearch').value = '';
+      document.querySelector('input[name="profileCleanupMode"][value="cache"]').checked = true;
+      cleanupInvalidatePreview();
+      renderCleanupList();
+      document.getElementById('profileCleanupModal').classList.add('active');
+      focusCleanupSelection();
+      checkCleanupApi();
+    }
+    function closeProfileCleanup() {
+      if (!cleanupWorking) document.getElementById('profileCleanupModal').classList.remove('active');
+    }
+    function cleanupSelectTag() {
+      cleanupVisibleProfiles().forEach(p => cleanupSelection.add(p.id));
+      cleanupInvalidatePreview();
+      renderCleanupList();
+    }
+    function cleanupTagChanged() {
+      // Changing the group must not leave invisible accounts selected.
+      cleanupFocusId = null;
+      cleanupSelection.clear();
+      document.getElementById('profileCleanupOnlySelected').checked = false;
+      cleanupInvalidatePreview();
+      renderCleanupList();
+    }
+    function cleanupClearSelection() {
+      cleanupFocusId = null;
+      cleanupSelection.clear();
+      document.getElementById('profileCleanupOnlySelected').checked = false;
+      cleanupInvalidatePreview();
+      renderCleanupList();
+    }
+    function cleanupVisibleProfiles() {
+      const query = document.getElementById('profileCleanupSearch').value.trim().toLowerCase();
+      const tag = document.getElementById('profileCleanupTag').value;
+      const onlySelected = document.getElementById('profileCleanupOnlySelected').checked;
+      return allProfiles.filter(p => (!onlySelected || cleanupSelection.has(p.id)) && profileMatchesTag(p, tag) && `${p.name || ''} ${p.ms_email || ''} ${p.id}`.toLowerCase().includes(query));
+    }
+    function cleanupUpdateCounts(matching = cleanupVisibleProfiles()) {
+      const visibleIds = new Set(matching.map(p => p.id));
+      const hidden = [...cleanupSelection].filter(id => !visibleIds.has(id)).length;
+      document.getElementById('profileCleanupVisible').textContent = `Đang hiển thị ${matching.length} tài khoản`;
+      document.getElementById('profileCleanupCount').textContent = `Đã chọn: ${cleanupSelection.size}` + (hidden ? ` (${hidden} thẻ đang ẩn)` : '');
+    }
+    function renderCleanupList() {
+      const list = document.getElementById('profileCleanupList');
+      const matching = cleanupVisibleProfiles();
+      list.innerHTML = matching.map(p => `<label class="cleanup-row">
+        <input type="checkbox" data-cleanup-id="${esc(p.id)}" ${cleanupSelection.has(p.id) ? 'checked' : ''}>
+        <span class="cleanup-row-main">${esc(p.name || p.id)}${p.running ? ' · Đang mở' : ''}</span>
+        ${p.notes ? `<span class="cleanup-row-tag">${esc(p.notes)}</span>` : ''}</label>`).join('') || '<p style="padding:16px;color:#94a3b8;font-size:13px;">Không có tài khoản phù hợp.</p>';
+      list.querySelectorAll('[data-cleanup-id]').forEach(box => box.addEventListener('change', () => {
+        if (box.checked) cleanupSelection.add(box.dataset.cleanupId);
+        else cleanupSelection.delete(box.dataset.cleanupId);
+        cleanupInvalidatePreview();
+        if (document.getElementById('profileCleanupOnlySelected').checked) renderCleanupList();
+        else cleanupUpdateCounts();
+      }));
+      cleanupUpdateCounts(matching);
+      focusCleanupSelection();
+    }
+    function focusCleanupSelection() {
+      if (!cleanupFocusId || !document.getElementById('profileCleanupModal').classList.contains('active')) return;
+      const list = document.getElementById('profileCleanupList');
+      const box = [...list.querySelectorAll('[data-cleanup-id]')].find(item => item.dataset.cleanupId === cleanupFocusId);
+      if (!box) return; // Profiles may still be loading; try again after the list refreshes.
+      const row = box.closest('.cleanup-row');
+      list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - (list.clientHeight - row.offsetHeight) / 2;
+      box.focus({preventScroll: true});
+      cleanupFocusId = null;
+    }
+    async function checkCleanupApi() {
+      const warning = document.getElementById('profileCleanupBackendWarning');
+      try {
+        const response = await fetch('/api/profile-cleanup/preview', {cache:'no-store'});
+        cleanupApiReady = response.status === 405 || response.ok;
+        warning.textContent = cleanupApiReady ? '' : response.status === 404
+          ? 'Tool đang chạy phiên bản cũ. Hãy đóng tool và mở lại, sau đó tải lại trang để dùng chức năng dọn.'
+          : 'Không kiểm tra được chức năng dọn. Hãy kiểm tra tool rồi thử lại.';
+      } catch (_) {
+        cleanupApiReady = false;
+        warning.textContent = 'Không kết nối được với tool. Hãy mở lại tool rồi thử lại.';
+      }
+      warning.hidden = cleanupApiReady;
+      if (!cleanupWorking) document.getElementById('profileCleanupPreview').disabled = !cleanupApiReady;
+    }
+    function cleanupFormatBytes(bytes) {
+      if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+      return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+    }
+    function cleanupSetWorking(working) {
+      cleanupWorking = working;
+      document.querySelectorAll('#profileCleanupModal button, #profileCleanupModal input, #profileCleanupModal select').forEach(el => { el.disabled = working; });
+      if (!working) {
+        document.getElementById('profileCleanupRun').disabled = !cleanupPreview;
+        document.getElementById('profileCleanupPreview').disabled = !cleanupApiReady;
+      }
+    }
+    async function cleanupRequest(action, payload) {
+      const response = await fetch(`/api/profile-cleanup/${action}`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
+      });
+      if (response.status === 404) throw new Error('Tool đang chạy phiên bản cũ. Hãy đóng tool, mở lại rồi tải lại trang.');
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || 'Không thực hiện được.');
+      return data;
+    }
+    function cleanupResultText(data, preview) {
+      const verb = preview ? 'Có thể dọn' : 'Đã xử lý';
+      return `${verb}: ${data.eligible}/${data.selected} profile · ${cleanupFormatBytes(data.bytes)}${preview ? ' dự kiến' : ' đã giải phóng'}\nBỏ qua đang chạy: ${data.skipped_busy} · Không còn thẻ: ${data.missing} · Lỗi: ${data.errors}` +
+        (data.without_account ? `\nLưu ý: ${data.without_account} profile không có thông tin Dán mail đã lưu.` : '');
+    }
+    async function previewProfileCleanup() {
+      if (!cleanupSelection.size) { document.getElementById('profileCleanupStatus').textContent = 'Hãy chọn ít nhất một profile.'; return; }
+      const payload = {profile_ids: [...cleanupSelection], mode: cleanupMode()};
+      cleanupPreview = null;
+      cleanupSetWorking(true);
+      document.getElementById('profileCleanupStatus').textContent = 'Đang tính dung lượng...';
+      try {
+        const result = await cleanupRequest('preview', payload);
+        cleanupPreview = result.eligible ? {payload, result} : null;
+        document.getElementById('profileCleanupStatus').textContent = cleanupResultText(result, true);
+      } catch (error) { document.getElementById('profileCleanupStatus').textContent = `Lỗi: ${error.message}`; }
+      finally { cleanupSetWorking(false); }
+    }
+    async function runProfileCleanup() {
+      if (!cleanupPreview || cleanupWorking) return;
+      const {payload, result} = cleanupPreview;
+      const description = payload.mode === 'reset'
+        ? 'Đặt lại trình duyệt sẽ xóa cookie, phiên đăng nhập, lịch sử và dữ liệu website; có thể phải đăng nhập lại.'
+        : 'Dọn cache sẽ giữ thông tin đăng nhập.';
+      if (!confirm(`${description}\n\n${cleanupResultText(result, true)}\n\nBạn muốn tiếp tục?`)) return;
+      cleanupPreview = null;
+      cleanupSetWorking(true);
+      document.getElementById('profileCleanupStatus').textContent = 'Đang dọn dữ liệu...';
+      try {
+        const outcome = await cleanupRequest('run', payload);
+        document.getElementById('profileCleanupStatus').textContent = cleanupResultText(outcome, false);
+        await loadProfiles();
+      } catch (error) { document.getElementById('profileCleanupStatus').textContent = `Lỗi: ${error.message}`; }
+      finally { cleanupSetWorking(false); }
     }
     function getVideoGenerationStartTime(p) {
       const note = String(p?.notes || '');
@@ -2417,13 +2834,17 @@
     }
     function updateProfileTagCounts() {
       const profiles = allProfiles || [];
+      renderCustomTags();
+      const freeType1Count = profiles.filter(p => profileMatchesTag(p, 'free720type1')).length;
+      document.getElementById('videoFreeType1Count').textContent = String(freeType1Count);
       document.querySelectorAll('.profile-tag-btn').forEach(btn => {
         if (!btn.dataset.label) btn.dataset.label = btn.textContent.trim();
         const count = profiles.filter(p => profileMatchesTag(p, btn.dataset.tag)).length;
         btn.textContent = `${count} ${btn.dataset.label}`;
       });
     }
-    function setProfileTag(tag) {
+    function setProfileTag(tag, preserveSearch = false) {
+      if (!preserveSearch && document.getElementById('searchInput')?.value) document.getElementById('searchInput').value = '';
       activeProfileTag = tag;
       document.getElementById('profileSortLabel').textContent = tag === 'genning' ? 'Bắt đầu tạo video' : 'Ngày tạo';
       document.querySelectorAll('.profile-tag-btn').forEach(btn => {
@@ -2433,11 +2854,15 @@
       });
       filterProfiles();
     }
+    function profileSearchChanged() {
+      if (document.getElementById('searchInput').value.trim()) setProfileTag('all', true);
+      else filterProfiles();
+    }
     function filterProfiles() {
       updateProfileTagCounts();
-      const q = (document.getElementById("searchInput")?.value || '').toLowerCase();
+      const q = (document.getElementById("searchInput")?.value || '').trim().toLowerCase();
       const filtered = (allProfiles || []).filter(p => {
-        const haystack = (p.name + p.id + (p.proxy ? JSON.stringify(p.proxy) : "") + p.os + (p.notes || '')).toLowerCase();
+        const haystack = [p.name, p.id, p.ms_email, p.os, p.notes, p.proxy ? JSON.stringify(p.proxy) : ''].filter(Boolean).join(' ').toLowerCase();
         return (!q || haystack.includes(q)) && profileMatchesTag(p, activeProfileTag);
       });
       const getTime = activeProfileTag === 'genning' ? getVideoGenerationStartTime : profileCreatedTime;
@@ -2476,7 +2901,7 @@
       const focusedJumpId = grid.contains(document.activeElement) &&
         document.activeElement.matches('.card.profile-jump-highlight')
         ? document.activeElement.dataset.profileId : '';
-      if (profiles.length == 0) { grid.innerHTML = ""; empty.style.display = "block"; return; }
+      if (profiles.length == 0) { grid.innerHTML = ""; empty.style.display = "block"; updateProfileSelectionUI(); return; }
       empty.style.display = "none";
       grid.innerHTML = profiles.map(p => {
         const selectedEngine = profileEngine(p.id);
@@ -2501,11 +2926,12 @@
         const bundleStyle = isBundle ? "border: 2px solid #eab308 !important; box-shadow: 0 0 14px rgba(234, 179, 8, 0.28) !important;" : "";
 
         return `
-    <div class="card ${running ? 'running' : ''} ${isBundle ? 'bundle-profile' : ''} ${p.id === profileJumpTarget && Date.now() < profileJumpUntil ? 'profile-jump-highlight' : ''}" data-profile-id="${esc(p.id)}" tabindex="-1" style="position: relative; overflow: hidden; ${bundleStyle}">
+    <div class="card ${running ? 'running' : ''} ${isBundle ? 'bundle-profile' : ''} ${selectedProfileIds.has(p.id) ? 'profile-selected' : ''} ${p.id === profileJumpTarget && Date.now() < profileJumpUntil ? 'profile-jump-highlight' : ''}" data-profile-id="${esc(p.id)}" tabindex="-1" style="position: relative; overflow: hidden; ${bundleStyle}">
       ${renderProfileBadge(p)}
       ${isBundle ? `<div style="position:absolute;bottom:0;right:0;background:#eab308;color:#000;font-size:9px;font-weight:900;padding:2px 8px;border-top-left-radius:6px;z-index:5;letter-spacing:0.5px;">📦 BUNDLE</div>` : ''}
       <div class="card-header" ondblclick="editProfileName('${p.id}', '${esc(p.name)}', this.querySelector('.card-title'))" title="Ấn đúp vào vùng này để đổi tên" style="cursor: pointer;">
         <div class="card-title" style="font-size: 13px; font-weight: bold; display:flex; align-items:center;">
+          <input class="profile-select-checkbox" type="checkbox" data-profile-select aria-label="Chọn thẻ" title="Tích chọn hoặc giữ Shift khi bấm thẻ để chọn nhiều" ${selectedProfileIds.has(p.id) ? 'checked' : ''} ondblclick="event.stopPropagation()">
           <span class="dot ${running ? 'running' : ''}"></span>
           ${accountDot}
           <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.name)}</span>
@@ -2514,14 +2940,7 @@
       </div>
       <div class="card-meta">
       </div>
-      <button type="button" class="card-proxy ${hasProxy ? 'has-proxy' : ''}" title="Sửa proxy" data-profile-id="${esc(p.id)}" onclick="openProfileProxy(this.dataset.profileId)">🌐 ${hasProxy && !standard ? `<b>${esc(proxyText)}</b> - Moi Chrome 1 IP rieng` : esc(proxyText)}</button>
-      <div class="card-infos">
-        <span>🍪 ${p.cookies_count || 0} cookies</span>
-        <span>📑 ${p.tabs_count || 0} tabs</span>
-        <span>🖥️ ${esc(p.fingerprint?.screen || '1920x1080')}</span>
-        <span>🎲 ID: ${p.fingerprint?.random_id || ''}</span>
-        ${p.notes && !renderProfileBadge(p) ? `<span>📝 ${esc(p.notes)}</span>` : ''}
-      </div>
+      <div class="card-proxy-row"><button type="button" class="card-proxy ${hasProxy ? 'has-proxy' : ''}" title="Sửa proxy" data-profile-id="${esc(p.id)}" onclick="openProfileProxy(this.dataset.profileId)">🌐 ${hasProxy && !standard ? `<b>${esc(proxyText)}</b> - Moi Chrome 1 IP rieng` : esc(proxyText)}</button><span class="card-os">${esc(p.os || '')}</span></div>
       ${p.ms_email ? `
       <div style="padding:4px 8px; font-size:12px; color:${isFvia ? '#86efac' : '#fde047'}; background:#0f172a; border-radius:4px; margin-bottom:8px; cursor:pointer; display:inline-flex; align-items:center; gap:6px; border:1px solid ${isFvia ? '#166534' : '#854d0e'};" data-profile-id="${esc(p.id)}" data-field="all" onclick="copyProfileAccountField(this)" title="Click để copy tài khoản">
         ${accountDot}
@@ -2544,17 +2963,24 @@
         <button id="btnCreateAccBr_${p.id}" class="btn btn-sm" style="background:#2563eb;color:#fff;font-weight:600;" onclick="handleCreateAccBrClick('${p.id}', this)" title="Mở Browserling tạo tài khoản">🌐 TẠO ACC BR</button>
         <button class="btn btn-sm" style="background:#059669;color:#fff;" onclick="checkFreeGenProfile('${p.id}', this)" title="Chỉ kiểm tra Use free gens và chất lượng, không tạo account mới">🔍 Check Free Gen</button>
         <button class="btn btn-sm" style="background:#0369a1;color:#fff;" onclick="openPasteMailModal('${p.id}')">📧 Dán mail</button>
+        <button class="btn btn-sm btn-ghost" data-profile-id="${esc(p.id)}" onclick="openProfileCleanup(this.dataset.profileId)" title="Dọn dữ liệu trình duyệt của thẻ này">🧹 Dọn</button>
         <button class="btn btn-sm btn-ghost" onclick="duplicateProfile('${p.id}')">📋 Clone</button>
-        <button class="btn btn-sm" style="background:#0e7490;color:#fff;" onclick="exportSingleBundle('${p.id}')" title="Xuất riêng thẻ này ra file JSON">📤 Xuất</button>
+        <button class="btn btn-sm" style="background:#0e7490;color:#fff;" onclick="exportSingleBundle('${p.id}')" title="Xuất thẻ này hoặc các thẻ đã chọn ra JSON">📤 Xuất</button>
         <button class="btn btn-sm" style="background:#ec4899;color:#fff;" onclick="switchTab('video'); addVideoForm(null, '${p.id}');" title="Mở thẻ tạo video riêng cho Profile này">🎬 Tạo Video</button>
         <button class="btn btn-sm btn-danger" onclick="deleteProfile('${p.id}')">🗑</button>
       </div>
       <div class="card-footer">
         <span class="card-created-at">Tạo: ${new Date(p.created_at).toLocaleString('vi-VN', { hour12: false })}</span>
-        <span>${p.fingerprint?.screen || ''} | ${p.os}</span>
+        <div class="card-infos">
+          <span>🍪 ${p.cookies_count || 0} cookies</span>
+          <span>📑 ${p.tabs_count || 0} tabs</span>
+          <span title="Hệ điều hành: ${esc(p.os || '')}">🖥️ ${esc(p.fingerprint?.screen || '1920x1080')}</span>
+          <span>🎲 ID: ${p.fingerprint?.random_id || ''}</span>
+        </div>
       </div>
     </div>`;
       }).join("");
+      updateProfileSelectionUI();
       if (focusedJumpId) {
         const focusedCard = Array.from(grid.children).find(card => card.dataset.profileId === focusedJumpId);
         focusedCard?.focus({ preventScroll: true });
@@ -2917,7 +3343,36 @@
     }
 
     async function closeProfile(id) { await fetch(`/api/profiles/${id}/close`, { method: "POST" }); setTimeout(loadProfiles, 600); }
-    async function deleteProfile(id) { if (!confirm("Xoa profile nay?")) return; await fetch(`/api/profiles/${id}`, { method: "DELETE" }); loadProfiles(); }
+    async function deleteSelectedProfiles(id = null) {
+      if (deletingSelectedProfiles) return;
+      const ids = selectedProfilesForAction(id);
+      if (!ids.length) return;
+      const profiles = ids.map(pid => allProfiles.find(p => p.id === pid)).filter(Boolean);
+      const names = profiles.slice(0, 5).map(p => `• ${p.name || p.id}`).join('\n');
+      const extra = ids.length > 5 ? `\n… và ${ids.length - 5} thẻ khác` : '';
+      const running = profiles.filter(p => p.running).length;
+      const warning = running ? `\n\n${running} thẻ đang mở sẽ bị đóng.` : '';
+      if (!confirm(`Xóa vĩnh viễn ${ids.length} thẻ đã chọn?\n\n${names}${extra}\n\nThông tin tài khoản và dữ liệu trình duyệt của thẻ sẽ bị xóa.${warning}`)) return;
+      deletingSelectedProfiles = true;
+      let deleted = 0, failed = 0;
+      try {
+        for (const pid of ids) {
+          try {
+            const response = await fetch(`/api/profiles/${encodeURIComponent(pid)}`, {method:'DELETE'});
+            if (!response.ok) throw new Error('delete failed');
+            deleted++;
+            selectedProfileIds.delete(pid);
+          } catch (_) { failed++; }
+        }
+        await loadProfiles();
+        updateProfileSelectionUI();
+        if (failed) alert(`Đã xóa ${deleted} thẻ. Không thể xóa ${failed} thẻ; hãy thử lại.`);
+        else showToast(`✅ Đã xóa ${deleted} thẻ.`);
+      } finally {
+        deletingSelectedProfiles = false;
+      }
+    }
+    async function deleteProfile(id) { return deleteSelectedProfiles(id); }
     async function duplicateProfile(id) { await fetch(`/api/profiles/${id}/duplicate`, { method: "POST" }); loadProfiles(); }
     async function randomFingerprint(id) {
       if (!confirm("🎲 Random Fingerprint - Tao may moi hoan toan?\\n\\n- Se doi: OS, Screen, GPU, CPU, RAM, ID random\\n- Van giu: Cookie, Proxy (moi Chrome 1 IP van giu)\\n- Neu dang mo, se tu dong va mo lai")) return;
@@ -3234,7 +3689,7 @@
         return `
     <label class="profile-select-item" data-notes="${esc(p.notes || '')}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;padding:8px 12px;border-radius:6px;background:${bg};border:${border};transition:all 0.2s;">
       <div style="display:flex;align-items:center;gap:10px;overflow:hidden;flex:1;">
-        <input type="checkbox" class="export-select-cb" value="${p.id}" data-isfvia="${isFvia}" data-qtype="${qInfo.typeKey}" onchange="updateExportCount('export')" style="width:16px;height:16px;cursor:pointer;flex-shrink:0;">
+        <input type="checkbox" class="export-select-cb" value="${esc(p.id)}" ${selectedProfileIds.has(p.id) ? 'checked' : ''} data-isfvia="${isFvia}" data-qtype="${qInfo.typeKey}" onchange="updateExportCount('export')" style="width:16px;height:16px;cursor:pointer;flex-shrink:0;">
         ${dot}
         <div style="display:flex;flex-direction:column;gap:3px;overflow:hidden;flex:1;">
           <div style="display:flex;align-items:center;gap:6px;overflow:hidden;">
@@ -3556,7 +4011,38 @@
         }
       } catch (e) { alert("Lỗi: " + e.message); }
     }
-    async function exportSingleBundle(id) {
+    async function exportSelectedBundles(id = null) {
+      const ids = selectedProfilesForAction(id);
+      if (!ids.length) { alert('Chưa chọn thẻ nào!'); return; }
+      if (ids.length === 1) return exportSingleBundle(ids[0], true);
+      try {
+        const res = await fetch('/api/export-bundle', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({profile_ids: ids})
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.message || data.detail || 'Không thể xuất profile');
+        const result = await showExportChoiceDialog(`${ids.length} thẻ đã chọn`, false);
+        if (!result) return;
+        const json = JSON.stringify(data.bundle, null, 2);
+        if (result.choice === 'copy') {
+          await navigator.clipboard.writeText(json);
+          showToast(`✅ Đã copy JSON của ${data.count} thẻ!`);
+        } else if (result.choice === 'file') {
+          const url = URL.createObjectURL(new Blob([json], {type: 'application/json'}));
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `higgsfield_bundle_${ids.length}profiles_${new Date().toISOString().slice(0, 10)}.json`;
+          a.click();
+          URL.revokeObjectURL(url);
+          showToast(`✅ Đã xuất ${data.count} thẻ ra file JSON!`);
+        }
+      } catch (e) { alert('Lỗi: ' + e.message); }
+    }
+    async function exportSingleBundle(id, forceSingle = false) {
+      if (!forceSingle && selectedProfileIds.has(id) && selectedProfileIds.size > 1) {
+        return exportSelectedBundles(id);
+      }
       try {
         const res = await fetch("/api/export-bundle", {
           method: "POST",
@@ -3597,7 +4083,7 @@
       } catch (e) { alert("Lỗi: " + e.message); }
     }
 
-    function showExportChoiceDialog(profileName) {
+    function showExportChoiceDialog(profileName, allowDelete = true) {
       return new Promise(resolve => {
         // Xóa dialog cũ nếu có
         const old = document.getElementById('exportChoiceDialog');
@@ -3610,9 +4096,9 @@
       <div style="background:#1e293b;border:1px solid #334155;border-radius:12px;padding:24px;min-width:300px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,0.8);">
         <div style="font-size:20px;margin-bottom:8px;">📤 Xuất Profile</div>
         <div style="color:#94a3b8;font-size:13px;margin-bottom:14px;">Chọn cách xuất <b style='color:#e2e8f0;'>${profileName.replace(/_/g, ' ')}</b></div>
-        <label style="display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;color:#fca5a5;font-size:12px;font-weight:bold;margin-bottom:16px;background:#450a0a;padding:8px;border-radius:6px;border:1px solid #7f1d1d;">
+        ${allowDelete ? `<label style="display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;color:#fca5a5;font-size:12px;font-weight:bold;margin-bottom:16px;background:#450a0a;padding:8px;border-radius:6px;border:1px solid #7f1d1d;">
           <input type="checkbox" id="singleExportDeleteAfter" style="cursor:pointer;"> 🗑️ Xuất xong xóa thẻ này
-        </label>
+        </label>` : ''}
         <div style="display:flex;gap:10px;justify-content:center;">
           <button id="ecBtnCopy" style="padding:10px 20px;background:#1d4ed8;border:none;border-radius:8px;color:#fff;cursor:pointer;font-size:14px;font-weight:bold;">📋 Copy JSON</button>
           <button id="ecBtnFile" style="padding:10px 20px;background:#059669;border:none;border-radius:8px;color:#fff;cursor:pointer;font-size:14px;font-weight:bold;">📥 Lưu File</button>
@@ -4734,6 +5220,20 @@
     }
 
     document.getElementById("globalAutoFp").checked = localStorage.getItem("globalAutoFp") === "true";
+
+    document.addEventListener('click', (event) => {
+      document.querySelectorAll('details.menu-group[open]').forEach(group => {
+        if (!group.contains(event.target)) group.open = false;
+      });
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      const focusedGroup = document.activeElement && document.activeElement.closest('details.menu-group[open]');
+      if (focusedGroup) {
+        focusedGroup.open = false;
+        focusedGroup.querySelector('summary').focus();
+      }
+    });
 
     // ===== TAB SWITCHING =====
     function switchTab(tab) {
@@ -8255,6 +8755,16 @@
       if (inputEl) {
         inputEl.value = p && p.notes ? p.notes : "";
       }
+      const customChoices = document.getElementById('customTagChoices');
+      customChoices.replaceChildren();
+      for (const tag of readTagSetting(tagStorageKey)) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn btn-sm btn-ghost';
+        button.textContent = '🏷️ ' + tag;
+        button.onclick = () => selectTagFromModal(tag);
+        customChoices.appendChild(button);
+      }
       const modal = document.getElementById("tagModal");
       if (modal) modal.style.display = "flex";
     }
@@ -8288,6 +8798,11 @@
         const data = await res.json();
         if (!res.ok || !data.ok) {
           throw new Error(data.detail || data.message || "Lỗi lưu tag");
+        }
+        registerCustomTag(newTag);
+        if (newTag) {
+          const hidden = readTagSetting(hiddenTagStorageKey).filter(tag => !profileMatchesTag({notes:newTag}, tag));
+          localStorage.setItem(hiddenTagStorageKey, JSON.stringify(hidden));
         }
         const p = (allProfiles || []).find(x => x.id === profileId);
         if (p) {
@@ -8348,6 +8863,7 @@
           (để trống)</button>
       </div>
 
+      <div id="customTagChoices" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;"></div>
       <div style="font-size:12px;font-weight:bold;color:#cbd5e1;margin-bottom:6px;">Hoặc tự nhập Tag tùy ý:</div>
       <div style="display:flex;gap:8px;">
         <input id="customTagInput" class="input" placeholder="Nhập tag bất kỳ (vd: acc vip, test...)"
