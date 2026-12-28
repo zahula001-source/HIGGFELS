@@ -1379,6 +1379,7 @@ def get_profile_signup_status(profile_id: str):
         "signing_up": signing_up,
         "result_done": result_done,
         "result_tag": result_tag,
+        "result_note": getattr(manager.get_profile(profile_id), "notes", "") if result_done else None,
         "result_id": result_id,
     }
 

@@ -227,6 +227,26 @@ async function run() {
     assert.strictEqual(f.context.window._signup1v1Active.size, 3);
     assert.strictEqual(f.context.window._signup1v1Queue.length, 0);
   }
+  {
+    const f = fixture([]);
+    f.context.window._signup1v1Limit = 2;
+    for (const id of ['A','B','C']) await f.context.handleAutoSignupClick(id, {dataset:{}});
+    const finish = (id, tag, note = '') => {
+      const task = f.context.window._signup1v1Active.get(id);
+      task.resultTag = tag;
+      task.resultNote = note;
+      f.context.onSignup1v1ProfileFinished(id, task);
+    };
+    finish('A', null, 'Cần đăng nhập thủ công');
+    finish('B', 'free gen 1 720p');
+    finish('C', 'không free');
+    await flush();
+    assert.strictEqual(f.calls.filter(x => x === 'start:A').length, 2);
+    finish('A', null);
+    await flush();
+    assert.strictEqual(f.calls.filter(x => x === 'start:A').length, 2);
+    assert.strictEqual(f.calls.filter(x => x === 'start:B').length, 1);
+  }
   console.log('Signup wave tests passed');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

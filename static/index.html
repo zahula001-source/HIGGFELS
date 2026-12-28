@@ -4413,6 +4413,10 @@
     window._signupPendingLimit = null;
     window._signupPoolPrevious = new Map();
     window._signupClickPending = new Set();
+    window._signupBatchIds = new Set();
+    window._signupRetryCandidates = new Set();
+    window._signupRetried = new Set();
+    window._signupRetryGeneration = 0;
     let signupJ2ConfigPromise = null;
     const storedSignupLimit = Number(localStorage.getItem('signupConcurrency'));
     window._signup1v1Limit = Number.isSafeInteger(storedSignupLimit) && storedSignupLimit > 0 ? storedSignupLimit : 1;
@@ -4566,6 +4570,7 @@
         const assigned = retryLane || pool.lanes[pool.nextAssignment % pool.lanes.length];
         if (!retryLane) pool.nextAssignment = (pool.nextAssignment + 1) % pool.limit;
         pool.pending.set(id, assigned.keyId);
+        window._signupBatchIds.add(id);
         window._signup1v1Queue.push(id);
         drainSignup1v1Queue();
         updateSignup1v1UI();
@@ -4579,6 +4584,7 @@
         if (completed !== -1) wave.entries.splice(completed, 1);
       }
 
+      window._signupBatchIds.add(id);
       window._signup1v1Queue.push(id);
       drainSignup1v1Queue();
       const waitPos = window._signup1v1Queue.indexOf(id);
@@ -4854,7 +4860,10 @@
           if (window._signup1v1Active.get(id) !== task) return;
           const currentResult = data.result_id && (task.acceptPreviousResult || data.result_id !== task.previousResultId);
           const trackedResult = task.wave || task.poolLane;
-          if (data.result_done && (!trackedResult || currentResult)) task.resultTag = data.result_tag;
+          if (data.result_done && (!trackedResult || currentResult)) {
+            task.resultTag = data.result_tag;
+            task.resultNote = data.result_note || '';
+          }
           task.checks++;
           if (data.running || data.signing_up) {
             task.started = true;
@@ -4891,11 +4900,32 @@
         task.poolEntry.done = true;
         task.poolEntry.tag = task.resultTag || null;
       }
+      if (window._signupBatchIds.has(id) && !window._signupRetried.has(id)) {
+        const needsVerification = /xác minh người|xác minh bảo mật|mã sai quá|security key/i.test(task.resultNote || '');
+        if (!task.resultTag && !needsVerification) window._signupRetryCandidates.add(id);
+        else window._signupRetryCandidates.delete(id);
+      }
       console.log(`[Tạo acc] Profile #${id} đã kết thúc hoặc đóng Chrome.`);
       if (typeof loadProfiles === 'function') loadProfiles();
       drainSignup1v1Queue();
       if (!window._signup1v1Active.size && !window._signup1v1Queue.length) {
-        showToast('🎉 Đã hoàn tất tất cả thẻ trong hàng đợi Tạo acc!');
+        const retryIds = window._signupBatchIds.size > 1 ? [...window._signupRetryCandidates] : [];
+        window._signupRetryCandidates.clear();
+        if (retryIds.length) {
+          const generation = window._signupRetryGeneration;
+          retryIds.forEach(profileId => window._signupRetried.add(profileId));
+          showToast(`🔄 Đang chạy lại một lần ${retryIds.length} tài khoản chưa hoàn tất.`);
+          (async () => {
+            for (const profileId of retryIds) {
+              if (generation !== window._signupRetryGeneration) break;
+              await handleAutoSignupClick(profileId, {dataset: {}});
+            }
+          })();
+        } else {
+          window._signupBatchIds.clear();
+          window._signupRetried.clear();
+          showToast('🎉 Đã hoàn tất tất cả thẻ trong hàng đợi Tạo acc!');
+        }
       }
     }
 
@@ -4977,6 +5007,10 @@
     }
 
     function cancelAllSignup1v1Queue() {
+      window._signupRetryGeneration++;
+      window._signupBatchIds.clear();
+      window._signupRetryCandidates.clear();
+      window._signupRetried.clear();
       window._signup1v1Queue = [];
       if (window._signupPool) {
         window._signupPool.pending.clear();
