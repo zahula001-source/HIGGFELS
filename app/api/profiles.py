@@ -1319,7 +1319,7 @@ def _on_profile_runner_exit(profile_id, runner):
 register_runner_exit_callback(_on_profile_runner_exit)
 
 
-def _restart_signup_browser(profile, runner, signup_options, engine, pool_key_id):
+def _restart_signup_browser(profile, runner, signup_options, engine, pool_key_id, pause_seconds=0):
     """Restart only this worker's browser, keeping signup and proxy ownership."""
     from app.browser import profile_lock
     from app.services import j2proxy
@@ -1342,6 +1342,8 @@ def _restart_signup_browser(profile, runner, signup_options, engine, pool_key_id
                 result = close_profile(profile.id, stop_video_tasks=False)
                 if result.get("status") != "closed":
                     raise RuntimeError(result.get("message", "Không đóng được Chrome để mở lại."))
+                if pause_seconds:
+                    time.sleep(pause_seconds)
                 result = launch_profile_with_fallback(profile, request)
                 if result.get("status") != "launched":
                     raise RuntimeError(result.get("message", "Không mở lại được Chrome."))
@@ -1380,6 +1382,7 @@ def get_profile_signup_status(profile_id: str):
         "result_done": result_done,
         "result_tag": result_tag,
         "result_note": getattr(manager.get_profile(profile_id), "notes", "") if result_done else None,
+        "retry_exhausted": bool(result and result.get("retry_exhausted")),
         "result_id": result_id,
     }
 
@@ -1973,11 +1976,13 @@ def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip:
             if options is not None:
                 options["manual_open"] = options.get("manual_open", False) or manual_open
                 options["keep_open"] = keep_open or options["manual_open"]
+                if check_free_gen_steps is not None:
+                    options["check_free_gen_steps"] = list(check_free_gen_steps)
             print(f"Bỏ qua: Auto signup cho profile {profile_id} đã đang chạy.")
             return {"ok": True, "message": "Auto Login đã đang chạy."}
         _running_signups.add(profile_id)
         from uuid import uuid4
-        signup_options = {"keep_open": keep_open or manual_open, "manual_open": manual_open, "result_id": uuid4().hex}
+        signup_options = {"keep_open": keep_open or manual_open, "manual_open": manual_open, "result_id": uuid4().hex, "check_free_gen_steps": check_free_gen_steps}
         _signup_options[profile_id] = signup_options
         _signup_last_results[profile_id] = signup_options
 
@@ -3547,12 +3552,16 @@ def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip:
                     nonlocal watchdog_state, watchdog_state_since
                     nonlocal recovery_code_requested, recovery_baseline_ready
                     nonlocal recovery_last_web_code, recovery_back_attempts
-                    if login_restarts >= 4:
-                        leave_chrome_for_manual_login("Không mở được đăng nhập sau 4 lần thử")
+                    if login_restarts >= 6:
+                        signup_options["retry_exhausted"] = True
+                        leave_chrome_for_manual_login("Không mở được đăng nhập sau 6 lần thử")
                         return False
-                    if login_restarts == 2:
-                        print("Đăng nhập chưa thành công sau 2 lần; đóng và mở lại Chrome để thử thêm 2 lần.")
-                        signup_runner = _restart_signup_browser(profile, signup_runner, signup_options, engine, j2_pool_key_id)
+                    if login_restarts in (2, 4):
+                        print(f"Đăng nhập chưa thành công sau {login_restarts} lần; đóng và mở lại Chrome để thử thêm 2 lần.")
+                        if login_restarts == 4:
+                            signup_runner = _restart_signup_browser(profile, signup_runner, signup_options, engine, j2_pool_key_id, pause_seconds=3)
+                        else:
+                            signup_runner = _restart_signup_browser(profile, signup_runner, signup_options, engine, j2_pool_key_id)
                         browser = None
                         context = None
                         for attempt in range(10):
@@ -3580,7 +3589,7 @@ def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip:
                         recovery_last_web_code = ""
                         recovery_back_attempts = None
                     login_restarts += 1
-                    print(f"Tự đăng nhập lại lần {login_restarts}/4")
+                    print(f"Tự đăng nhập lại lần {login_restarts}/6")
                     return True
 
                 for watchdog_iteration in range(1440):
@@ -4492,7 +4501,7 @@ def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip:
                     free_gen_tag = check_free_gen_full_flow(
                         page, profile_id, fast_first_step_ms=FREE_GEN_MANUAL_FIRST_WAIT_MS,
                         **({'compact_view': True} if check_free_gen_compact else {}),
-                        **({'steps': check_free_gen_steps} if check_free_gen_steps is not None else {}),
+                        **({'steps': signup_options['check_free_gen_steps']} if signup_options.get('check_free_gen_steps') is not None else {}),
                     )
                     return
 
@@ -4512,7 +4521,7 @@ def _auto_signup_endpoint(profile_id: str, keep_open: bool = False, generate_ip:
                             confirm_reload=True, page_settle_ms=FREE_GEN_AUTO_SETTLE_MS,
                             negative_grace_ms=FREE_GEN_AUTO_NEGATIVE_GRACE_MS,
                             **({'compact_view': True} if check_free_gen_compact else {}),
-                            **({'steps': check_free_gen_steps} if check_free_gen_steps is not None else {}),
+                            **({'steps': signup_options['check_free_gen_steps']} if signup_options.get('check_free_gen_steps') is not None else {}),
                         )
                         if free_gen_tag == "không free":
                             keep_open = False

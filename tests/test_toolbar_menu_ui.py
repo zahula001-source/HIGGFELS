@@ -152,3 +152,43 @@ def test_outdated_backend_blocks_check_when_steps_disabled():
             expect(page.locator('#batchCheckModal')).to_have_class(__import__('re').compile('active'))
         finally:
             browser.close()
+
+
+def test_free_gen_settings_apply_to_card_and_both_signup_paths():
+    profiles = [{'id': 'p1', 'name': 'Fixture', 'os': 'windows'}]
+    requests = []
+    def route_request(route):
+        req = route.request
+        path = urlsplit(req.url).path
+        if path == '/':
+            route.fulfill(path=ROOT / 'static/index.html', content_type='text/html; charset=utf-8')
+        elif path == '/api/profiles':
+            route.fulfill(json=profiles)
+        elif path == '/openapi.json':
+            route.fulfill(json={'components': {'schemas': {'LaunchRequest': {'properties': {'check_free_gen_steps': {}}}}}})
+        elif path.endswith('/launch') or path.endswith('/auto-signup'):
+            requests.append((path, req.post_data_json))
+            route.fulfill(json={'ok': True})
+        else:
+            route.fulfill(json={})
+    binary = ROOT / 'data/browser_bins/chrome-136/chrome-win64/chrome.exe'
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=binary, headless=True)
+        try:
+            page = browser.new_page()
+            page.route('**/*', route_request)
+            page.goto('http://fixture.test/')
+            expect(page.locator('#profilesGrid .card')).to_have_count(1)
+            page.evaluate("localStorage.setItem('checkFreeGenSteps', JSON.stringify(['genjutsu','genjutsu_final']))")
+            page.locator('#profilesGrid .card').get_by_role('button', name='🔍 Check Free Gen').click()
+            page.wait_for_function("document.querySelector('#profilesGrid .card') != null")
+            page.evaluate("autoSignup('p1', false)")
+            page.evaluate("autoSignup('p1', true)")
+            page.wait_for_timeout(500)
+            assert len(requests) == 3
+            expected = ['genjutsu', 'genjutsu_final']
+            assert requests[0][1]['check_free_gen_steps'] == expected
+            assert requests[1][1]['check_free_gen_steps'] == expected
+            assert requests[2][1] == expected
+        finally:
+            browser.close()

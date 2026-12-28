@@ -55,7 +55,7 @@ async function run() {
       allProfiles: [{id: 'profile', running: true}],
       document: {getElementById() { return null; }, createElement() { return {style: {}, remove() {}}; }, body: {appendChild() {}}},
       localStorage: {getItem() { return null; }}, profileEngine() { return 'chrome'; }, getHmaRegion() { return 'europe'; },
-      setTimeout() {}, loadProfiles() {}, alert() {},
+      setTimeout() {}, loadProfiles() {}, alert() {}, selectedFreeGenSteps() { return ['genjutsu']; }, ensureFreeGenStepsSupported: async () => true,
       fetch: async url => { calls.push(url); return {ok: true, json: async () => ({running: false, ok: true})}; },
       callAutoSignupApi() { throw new Error('must launch Chrome, not reuse stale UI state'); },
     };

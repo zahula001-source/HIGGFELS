@@ -3186,6 +3186,9 @@
       if (!await backendConfigSave) return;
       const standard = standardBrowserSelected();
       const autoLogin = !manualOpen || (document.getElementById("globalAutoLogin")?.checked ?? true);
+      const checkSteps = selectedFreeGenSteps();
+      if (autoLogin && !checkSteps.length) { alert('Hãy bật ít nhất một bước Check Free Gen trước khi bắt đầu.'); return; }
+      if (autoLogin && !await ensureFreeGenStepsSupported(checkSteps)) return;
       const autoFp = document.getElementById("globalAutoFp") ? document.getElementById("globalAutoFp").checked : false;
       const autoSignup = document.getElementById("globalAutoSignup") ? document.getElementById("globalAutoSignup").checked : false;
       const enableExt = document.getElementById("globalEnableExt") ? document.getElementById("globalEnableExt").checked : false;
@@ -3212,6 +3215,7 @@
           keep_open_after_check: manualOpen || !autoSignup,
           manual_open: manualOpen,
           auto_login: autoLogin,
+          check_free_gen_steps: checkSteps,
           engine: engine,
           generate_ip: generateIp && autoSignup,
           generate_hma: generateHma && autoSignup,
@@ -4278,6 +4282,9 @@
     }
 
     async function autoSignup(id, knownRunning = null, poolKeyId = null) {
+      const checkSteps = selectedFreeGenSteps();
+      if (!checkSteps.length) { alert('Hãy bật ít nhất một bước Check Free Gen trước khi bắt đầu.'); return false; }
+      if (!await ensureFreeGenStepsSupported(checkSteps)) return false;
       const profile = allProfiles.find(p => p.id === id);
       if (typeof knownRunning !== 'boolean') {
         try {
@@ -4326,6 +4333,7 @@
               enable_ext: enableExt,
               keep_open_after_check: keepChrome,
               manual_open: false,
+              check_free_gen_steps: checkSteps,
               engine: engine,
               generate_ip: generateIp,
               generate_hma: generateHma,
@@ -4371,17 +4379,19 @@
       // Nếu đã chạy rồi thì gọi api luôn
       // Tạo acc + login luôn đóng Chrome sau khi kiểm tra xong Free Gen.
       const keepChrome = false;
-      return await callAutoSignupApi(id, keepChrome, poolKeyId);
+      return await callAutoSignupApi(id, keepChrome, poolKeyId, checkSteps);
     }
 
-    async function callAutoSignupApi(id, keepOpen = false, poolKeyId = null) {
+    async function callAutoSignupApi(id, keepOpen = false, poolKeyId = null, checkSteps = selectedFreeGenSteps()) {
       try {
         const engine = profileEngine(id);
         const generateIp = document.getElementById("globalGenerateIp") ? document.getElementById("globalGenerateIp").checked : false;
         const generateHma = document.getElementById("globalGenerateHma") ? document.getElementById("globalGenerateHma").checked : false;
         const params = new URLSearchParams({ keep_open: String(keepOpen), generate_ip: String(generateIp), generate_hma: String(generateHma), hma_region: getHmaRegion(), engine });
         if (poolKeyId) params.set('j2_pool_key_id', poolKeyId);
-        const res = await fetch(`/api/profiles/${id}/auto-signup?${params}`, { method: "POST" });
+        const res = await fetch(`/api/profiles/${id}/auto-signup?${params}`, {
+          method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(checkSteps)
+        });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || data.message);
 
@@ -4863,6 +4873,7 @@
           if (data.result_done && (!trackedResult || currentResult)) {
             task.resultTag = data.result_tag;
             task.resultNote = data.result_note || '';
+            task.retryExhausted = !!data.retry_exhausted;
           }
           task.checks++;
           if (data.running || data.signing_up) {
@@ -4902,7 +4913,7 @@
       }
       if (window._signupBatchIds.has(id) && !window._signupRetried.has(id)) {
         const needsVerification = /xác minh người|xác minh bảo mật|mã sai quá|security key/i.test(task.resultNote || '');
-        if (!task.resultTag && !needsVerification) window._signupRetryCandidates.add(id);
+        if (!task.resultTag && !needsVerification && !task.retryExhausted) window._signupRetryCandidates.add(id);
         else window._signupRetryCandidates.delete(id);
       }
       console.log(`[Tạo acc] Profile #${id} đã kết thúc hoặc đóng Chrome.`);

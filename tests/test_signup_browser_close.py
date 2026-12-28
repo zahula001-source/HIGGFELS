@@ -132,6 +132,8 @@ class SignupBrowserCloseTests(unittest.TestCase):
         )
         manager_module = types.ModuleType("app.manager")
         manager_module.manager = self.manager
+        manager_module.account_file = lambda profile: Path(profile.user_data_dir) / "ms_account.txt"
+        manager_module.save_account = lambda profile, raw: manager_module.account_file(profile).write_text(raw, encoding="utf-8")
         browser_module = types.ModuleType("app.browser")
         for name in (
             "launch_profile_with_fallback", "close_profile", "is_running", "list_running",
@@ -1152,7 +1154,7 @@ class SignupBrowserCloseTests(unittest.TestCase):
         self.assertEqual(self.profile.notes, 'free gen 1 480p')
         self.assertNotIn('tải lại trang video', self.output.getvalue())
 
-    def test_logged_out_video_reopens_after_two_and_stops_after_four_attempts(self):
+    def test_logged_out_video_reopens_twice_and_stops_after_six_attempts(self):
         self.page.recover_otp = False
         self.api.wait_video_login_state.side_effect = [True] + [False] * 20
         self.api.video_login_state = Mock(return_value=False)
@@ -1161,12 +1163,13 @@ class SignupBrowserCloseTests(unittest.TestCase):
             events.append('attempt')
             return page, 'waiting'
         self.api.restart_higgsfield_login = Mock(side_effect=attempt)
-        self.api._restart_signup_browser = Mock(side_effect=lambda *args: (events.append('reopen'), self.runner)[1])
+        self.api._restart_signup_browser = Mock(side_effect=lambda *args, **kwargs: (events.append('reopen_pause' if kwargs.get('pause_seconds') else 'reopen'), self.runner)[1])
         self.start_signup(keep_open=False)
         self.run_worker()
 
-        self.assertEqual(events, ['attempt', 'attempt', 'reopen', 'attempt', 'attempt'])
-        self.assertIn('sau 4 lần thử', self.output.getvalue())
+        self.assertEqual(events, ['attempt', 'attempt', 'reopen', 'attempt', 'attempt', 'reopen_pause', 'attempt', 'attempt'])
+        self.assertIn('sau 6 lần thử', self.output.getvalue())
+        self.assertTrue(self.api._signup_last_results[self.profile.id]['retry_exhausted'])
         self.assertEqual(self.profile.notes, '⚠️ Cần đăng nhập thủ công')
         self.close_profile.assert_called_once_with(self.profile.id)
         self.playwright.stop.assert_called_once()
